@@ -11,11 +11,18 @@ if (PHP_CAIRO != "no") {
 		PHP_CAIRO_SOURCES = PHP_CAIRO_SOURCES + " " + basename;
 	}
 	if (CHECK_HEADER_ADD_INCLUDE("cairo/cairo.h", "CFLAGS_CAIRO", PHP_CAIRO + "\\include", null, true) &&
-		CHECK_HEADER_ADD_INCLUDE("ft2build.h", "CFLAGS_CAIRO", PHP_CAIRO + ";" + PHP_PHP_BUILD + "\\include" + ";" + PHP_PHP_BUILD + "\\include\\freetype")) {
+		CHECK_HEADER_ADD_INCLUDE("ft2build.h", "CFLAGS_CAIRO", PHP_CAIRO + "\\include;" + PHP_PHP_BUILD + "\\include" + ";" + PHP_PHP_BUILD + "\\include\\freetype")) {
+		/* PHP core defines HAVE_LIBJPEG (for gd) in config.w32.h even when neither
+		   jpeglib.h nor libjpeg ship with the development pack. */
+		if (!(CHECK_HEADER_ADD_INCLUDE("jpeglib.h", "CFLAGS_CAIRO", PHP_CAIRO + "\\include") &&
+		      CHECK_LIB("libjpeg_a.lib", "cairo", PHP_CAIRO + "\\lib"))) {
+			ADD_FLAG("CFLAGS_CAIRO", "/D PHP_CAIRO_NO_JPEG=1");
+		}
+
 		/* Check for static lib first, because that will need an extra define */
 		if (CHECK_LIB("cairo_a.lib", "cairo", PHP_CAIRO + "\\lib")) {
 			if (CHECK_LIB("libpng_a.lib", "cairo", PHP_CAIRO + "\\lib")) {
-				CHECK_HEADER_ADD_INCLUDE("png.h", "CFLAGS_CAIRO", PHP_CAIRO + ";" + PHP_PHP_BUILD + "\\include" + ";" + PHP_PHP_BUILD + "\\include\\png");
+				CHECK_HEADER_ADD_INCLUDE("png.h", "CFLAGS_CAIRO", PHP_CAIRO + "\\include;" + PHP_PHP_BUILD + "\\include" + ";" + PHP_PHP_BUILD + "\\include\\png");
 			}
 			if (CHECK_LIB("freetype_a.lib", "cairo", PHP_CAIRO + "\\lib")) {
 				CHECK_HEADER_ADD_INCLUDE("freetype/freetype.h", "CFLAGS_CAIRO", PHP_CAIRO + "\\include", null, true);
@@ -32,14 +39,23 @@ if (PHP_CAIRO != "no") {
             }
 
             EXTENSION("cairo", PHP_CAIRO_SOURCES);
-            ADD_EXTENSION_DEP("cairo", "eos_datastructures");
+            if (MODE_PHPIZE) {
+                /* A phpize build does not know about the eos_datastructures extension:
+                   link against the import lib of the installed DLL. */
+                ADD_FLAG("LIBS_CAIRO", "php_eos_datastructures.lib");
+                ADD_FLAG("LDFLAGS_CAIRO", "/libpath:" + PHP_PHP_BUILD + "\\lib");
+            } else {
+                ADD_EXTENSION_DEP("cairo", "eos_datastructures");
+            }
             ADD_FLAG("CFLAGS_CAIRO", "/D CAIRO_WIN32_STATIC_BUILD=1 /I" + configure_module_dirname);
+            /* a statically linked cairo pulls AlphaBlend from msimg32 */
+            ADD_FLAG("LIBS_CAIRO", "msimg32.lib");
 
             AC_DEFINE("HAVE_CAIRO", 1);
-            PHP_INSTALL_HEADERS("ext/cairo", "src/php_cairo_internal.h");
+            PHP_INSTALL_HEADERS("ext/cairo", "php_cairo_internal.h");
         } else if (CHECK_LIB("cairo.lib", "cairo", PHP_CAIRO + "\\lib")) {
             if (CHECK_LIB("libpng_a.lib", "cairo", PHP_CAIRO + "\\lib")) {
-                CHECK_HEADER_ADD_INCLUDE("png.h", "CFLAGS_CAIRO", PHP_CAIRO + ";" + PHP_PHP_BUILD + "\\include" + ";" + PHP_PHP_BUILD + "\\include\\png");
+                CHECK_HEADER_ADD_INCLUDE("png.h", "CFLAGS_CAIRO", PHP_CAIRO + "\\include;" + PHP_PHP_BUILD + "\\include" + ";" + PHP_PHP_BUILD + "\\include\\png");
             }
             if (CHECK_LIB("freetype_a.lib", "cairo", PHP_CAIRO + "\\lib")) {
                 CHECK_HEADER_ADD_INCLUDE("freetype/freetype.h", "CFLAGS_CAIRO", PHP_CAIRO + "\\include", null, true);
@@ -56,11 +72,18 @@ if (PHP_CAIRO != "no") {
             }
 
             EXTENSION("cairo", PHP_CAIRO_SOURCES);
-            ADD_EXTENSION_DEP("cairo", "eos_datastructures");
+            if (MODE_PHPIZE) {
+                /* A phpize build does not know about the eos_datastructures extension:
+                   link against the import lib of the installed DLL. */
+                ADD_FLAG("LIBS_CAIRO", "php_eos_datastructures.lib");
+                ADD_FLAG("LDFLAGS_CAIRO", "/libpath:" + PHP_PHP_BUILD + "\\lib");
+            } else {
+                ADD_EXTENSION_DEP("cairo", "eos_datastructures");
+            }
             ADD_FLAG("CFLAGS_CAIRO", "/I" + configure_module_dirname);
 
             AC_DEFINE("HAVE_CAIRO", 1);
-            PHP_INSTALL_HEADERS("ext/cairo", "src/php_cairo_internal.h");
+            PHP_INSTALL_HEADERS("ext/cairo", "php_cairo_internal.h");
         } else {
             WARNING('Could not find cairo.lib or cairo_a.lib; skipping');
         }

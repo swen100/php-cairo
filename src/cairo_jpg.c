@@ -60,7 +60,7 @@
 #include <cairo.h>
 #include "php_cairo_internal.h"
 
-#if defined(HAVE_LIBJPEG)
+#if defined(HAVE_LIBJPEG) && !defined(PHP_CAIRO_NO_JPEG)
 
 /*! Macro to activate main() function. This is only used for testing. Comment
  * it out (#undef) if you link this file to your own program.

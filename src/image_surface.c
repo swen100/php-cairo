@@ -307,6 +307,7 @@ PHP_METHOD(CairoImageSurface, createFromPng)
 #endif
 
 
+#ifdef CAIRO_HAS_JPEG_FUNCTIONS
 ZEND_BEGIN_ARG_INFO(CairoImageSurface_createFromJpeg_args, ZEND_SEND_BY_VAL)
 	ZEND_ARG_INFO(0, file)
 ZEND_END_ARG_INFO()
@@ -352,6 +353,7 @@ PHP_METHOD(CairoImageSurface, createFromJpeg)
         php_cairo_throw_exception(cairo_surface_status(surface_object->surface));
 }
 /* }}} */
+#endif
 
 
 /* ----------------------------------------------------------------

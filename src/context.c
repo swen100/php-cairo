@@ -696,12 +696,10 @@ PHP_METHOD(CairoContext, setDash)
     num_dashes = zend_hash_num_elements(dashes_hash);
     dashes_array = emalloc(num_dashes * sizeof(double));
 
-    /* iterate the array, make sure we JUGGLE the value to a double */
+    /* Read only: convert_to_double() would modify the caller's array in place,
+       and literal arrays live in read-only OPcache shared memory. */
     ZEND_HASH_FOREACH_VAL(dashes_hash, pzval) {
-        if (Z_TYPE_P(pzval) != IS_DOUBLE) {
-            convert_to_double(pzval);
-        }
-        dashes_array[i++] = Z_DVAL_P(pzval);
+        dashes_array[i++] = zval_get_double(pzval);
     }
     ZEND_HASH_FOREACH_END();
 

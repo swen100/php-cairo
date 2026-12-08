@@ -35,11 +35,9 @@ static double php_cairo_get_double_from_array(zval *val, const char *name)
         //tmp = zend_hash_find(Z_ARR_P(val), key);
         tmp = zend_hash_str_find(Z_ARRVAL_P(val), name, strlen(name));
 	if (tmp != NULL) {
-		if (Z_TYPE_P(tmp) != IS_DOUBLE) {
-			convert_to_double(tmp);
-		}
-
-		return Z_DVAL_P(tmp);
+		/* Read only: convert_to_double() would modify the caller's array in place,
+		   and literal arrays live in read-only OPcache shared memory. */
+		return zval_get_double(tmp);
 	} else {
 		zend_error(E_WARNING, "Key '%s' does not exist", name);
 	}

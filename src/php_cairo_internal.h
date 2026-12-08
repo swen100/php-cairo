@@ -23,7 +23,7 @@
 #include <ApplicationServices/ApplicationServices.h>
 #endif
 
-#if defined(HAVE_LIBJPEG)
+#if defined(HAVE_LIBJPEG) && !defined(PHP_CAIRO_NO_JPEG)
 #define CAIRO_HAS_JPEG_FUNCTIONS
 #include <jpeglib.h>
 #include "cairo_jpg.h"
