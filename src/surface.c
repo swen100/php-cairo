@@ -834,7 +834,7 @@ void php_cairo_stream_closure_free(stream_closure *closure)
 /* }}} */
 
 /* {{{ The stream behind a closure, or NULL when the caller has closed it meanwhile. */
-static php_stream *php_cairo_closure_stream(stream_closure *closure)
+php_stream *php_cairo_closure_stream(stream_closure *closure)
 {
 	zend_resource *res;
 

@@ -120,7 +120,7 @@ cairo_font_options_t *cairo_font_options_object_get_font_options(zval *zv);
 
 /* Surface */
 typedef struct _stream_closure {
-    php_stream *stream;        /* set by php_cairo_stream_closure() only for streams we opened ourselves */
+    php_stream *stream;        /* only for streams we opened ourselves; use php_cairo_closure_stream() */
     zval stream_zval;          /* the caller's resource, held so it cannot vanish under us */
     zend_bool owned_stream;
 } stream_closure;
@@ -140,6 +140,7 @@ extern cairo_status_t php_cairo_write_func(void *closure, const unsigned char *d
 extern cairo_status_t php_cairo_read_func(void *closure, const unsigned char *data, unsigned int length);
 extern stream_closure *php_cairo_stream_closure(zval *stream_zval, const char *mode, const char *type_error);
 extern void php_cairo_stream_closure_free(stream_closure *closure);
+extern php_stream *php_cairo_closure_stream(stream_closure *closure);
 
 /* Font + FontFace */
 typedef struct _cairo_font_face_object {
@@ -147,7 +148,6 @@ typedef struct _cairo_font_face_object {
 	#if defined(CAIRO_HAS_QUARTZ_FONT)
 	CGFontRef quartzref;
 	#endif
-	stream_closure *closure;
 	cairo_user_data_key_t key;
 	zend_object std;
 } cairo_font_face_object;
@@ -187,7 +187,8 @@ extern cairo_path_object *cairo_path_fetch_object(zend_object *object);
 typedef struct _pecl_ft_container {
         FT_Library ft_lib;
         FT_Face ft_face;
-        FT_Stream ft_stream;
+        unsigned char *font_data;   /* FreeType reads from here for the face's whole life */
+        size_t font_data_len;
 } pecl_ft_container;
 
 typedef struct _php_cairo_ft_error {

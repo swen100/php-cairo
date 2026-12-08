@@ -35,21 +35,13 @@ php_cairo_ft_error php_cairo_ft_errors[] =
 
 zend_class_entry *ce_cairo_ftfont;
 
-/* Functions for stream handling */
-static unsigned long php_cairo_ft_read_func(FT_Stream stream, unsigned long offset, unsigned char* buffer, unsigned long count) {
-	stream_closure *closure;
-	closure = (stream_closure *)stream->descriptor.pointer;
-	php_stream_seek(closure->stream, offset, SEEK_SET);
-	return php_stream_read(closure->stream, (char *)buffer, count);
-}
-
 static void cairo_user_data_callback_ft_free(pecl_ft_container *ft_container) {
     if(ft_container->ft_face != NULL) {
         FT_Done_Face(ft_container->ft_face);
     }
     
-    if(ft_container->ft_stream != NULL) {
-        pefree(ft_container->ft_stream, 1);
+    if(ft_container->font_data != NULL) {
+        pefree(ft_container->font_data, 1);
     }
     
     if(ft_container->ft_lib != NULL) {
@@ -59,50 +51,18 @@ static void cairo_user_data_callback_ft_free(pecl_ft_container *ft_container) {
     pefree(ft_container, 1);
 }
 
-static zend_bool php_cairo_create_ft_font_face(pecl_ft_container *ft_container, cairo_font_face_object *font_face_object, php_stream *stream, zend_bool owned_stream, int load_flags, zend_bool throw_exceptions) 
+static zend_bool php_cairo_create_ft_font_face(pecl_ft_container *ft_container, cairo_font_face_object *font_face_object, int load_flags) 
 {
-	FT_Stream ft_stream;
-	stream_closure *closure;
-	php_stream_statbuf ssbuf;
-	FT_Open_Args open_args;
 	int error;
 
-	if (php_stream_stat(stream,&ssbuf) < 0) {
-		return 1;
-	}
-	
-        ft_container->ft_face = NULL; 
-        ft_container->ft_stream = NULL;
+	ft_container->ft_face = NULL;
 
-        font_face_object->closure = NULL;
-    
-	closure = ecalloc(1, sizeof(stream_closure));
-	closure->stream = stream;
-	closure->owned_stream = owned_stream;
-        
-	ft_stream = pecalloc(1, sizeof(*ft_stream), 1);
-	ft_stream->descriptor.pointer = (void *)closure;
-	ft_stream->pos = php_stream_tell(stream);
-	ft_stream->size = ssbuf.sb.st_size;
-	ft_stream->read = php_cairo_ft_read_func;
-	open_args.flags = FT_OPEN_STREAM;
-	open_args.stream = ft_stream;
+	error = FT_New_Memory_Face(ft_container->ft_lib, ft_container->font_data, (FT_Long) ft_container->font_data_len, 0, &ft_container->ft_face);
 
-	error = FT_Open_Face(ft_container->ft_lib, &open_args, 0, &ft_container->ft_face);
-	
 	if (error) {
-		if (owned_stream) {
-			php_stream_close(stream);
-		}
-		efree(closure);
-		pefree(ft_stream, 1);
-        
 		return error;
-	} 
+	}
 
-        font_face_object->closure = closure;
-    
-        ft_container->ft_stream = ft_stream;
 	font_face_object->font_face = (cairo_font_face_t *)cairo_ft_font_face_create_for_ft_face(ft_container->ft_face, (int)load_flags);
 
 	/* Set Cairo to automatically destroy the FT_Face when the cairo_font_face_t is destroyed */
@@ -112,11 +72,9 @@ static zend_bool php_cairo_create_ft_font_face(pecl_ft_container *ft_container, 
 			ft_container, 
 			(cairo_destroy_func_t) cairo_user_data_callback_ft_free);
 
-            
 	if (error) {
 		cairo_font_face_destroy (font_face_object->font_face);
-		FT_Done_Face(ft_container->ft_face);
-                pefree(ft_stream, 1);
+		font_face_object->font_face = NULL;
 		return error;
 	}
 
@@ -142,9 +100,9 @@ PHP_METHOD(CairoFtFontFace, __construct)
 	cairo_font_face_object *font_face_object;
         pecl_ft_container *ft_container;
 
+	stream_closure *closure;
 	php_stream *stream;
-	zend_bool owned_stream = 0;
-	php_stream_statbuf ssbuf;
+	zend_string *font_data;
 
         ZEND_PARSE_PARAMETERS_START(1,2)
                 Z_PARAM_ZVAL(stream_zval)
@@ -152,46 +110,52 @@ PHP_METHOD(CairoFtFontFace, __construct)
                 Z_PARAM_LONG(load_flags)
         ZEND_PARSE_PARAMETERS_END();
 
-	if(Z_TYPE_P(stream_zval) == IS_STRING) {
-		stream = php_stream_open_wrapper(Z_STRVAL_P(stream_zval), "rb", REPORT_ERRORS, NULL);
-		owned_stream = 1;
-	} else if(Z_TYPE_P(stream_zval) == IS_RESOURCE)  {
-		php_stream_from_zval(stream, stream_zval);	
-	} else {	
-		zend_throw_exception(ce_cairo_exception, "Cairo\\FontFace\\Ft::__construct() expects parameter 1 to be a string or a stream resource", 0);
+	closure = php_cairo_stream_closure(stream_zval, "rb",
+		"Cairo\\FontFace\\Ft::__construct() expects parameter 1 to be a string or a stream resource");
+	if (!closure) {
 		return;
 	}
 
-	if(!stream) {
-		return;
-	}
-	
-	if(php_stream_stat(stream, &ssbuf) != 0) {
-		zend_throw_exception(ce_cairo_exception, "Cannot determine size of stream", 0);
-		return;
-	}
+	stream = php_cairo_closure_stream(closure);
+
+	/* read the font once: FreeType needs the bytes for as long as the face lives,
+	   and the caller is free to fclose() their handle right after this call */
+	font_data = php_stream_copy_to_mem(stream, PHP_STREAM_COPY_ALL, 0);
+	php_cairo_stream_closure_free(closure);
 
         font_face_object = Z_CAIRO_FONT_FACE_P(getThis());
         
         if(!font_face_object) {
+            if (font_data) {
+                zend_string_release(font_data);
+            }
             return;
         }
 
+        /* an empty or unreadable file is left to FreeType, which reports it as a broken font */
         ft_container = pecalloc(1, sizeof(pecl_ft_container), 1);
-    
+        ft_container->font_data_len = font_data ? ZSTR_LEN(font_data) : 0;
+        ft_container->font_data = pemalloc(ft_container->font_data_len ? ft_container->font_data_len : 1, 1);
+        if (font_data) {
+            memcpy(ft_container->font_data, ZSTR_VAL(font_data), ft_container->font_data_len);
+            zend_string_release(font_data);
+        }
+
 	error = FT_Init_FreeType(&ft_container->ft_lib);
 	if(error) {
+                pefree(ft_container->font_data, 1);
                 pefree(ft_container, 1);
 		zend_throw_exception(ce_cairo_exception, "Failed to initalise FreeType library", 0);
 		RETURN_NULL();
 	}
 	
-	error = php_cairo_create_ft_font_face(ft_container, font_face_object, stream, owned_stream, load_flags, 1);
+	error = php_cairo_create_ft_font_face(ft_container, font_face_object, load_flags);
 
 	if (error) {
 		const char *err_string = php_cairo_get_ft_error(error);
 		zend_throw_exception_ex(ce_cairo_exception, error, "Cairo\\FontFace\\Ft::__construct(): An error occurred opening the file %s", err_string);
-                pefree(ft_container, 1);
+                /* cairo never took the container, so we have to take it apart ourselves */
+                cairo_user_data_callback_ft_free(ft_container);
 		RETURN_NULL();
 	}
         
