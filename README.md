@@ -7,7 +7,6 @@ image buffers, PostScript, PDF, and SVG files.
 
 This extension provides access to Cairo functionality in PHP8 in the Cairo namespace.
 
-[![Build Status](https://app.travis-ci.com/swen100/cairo.svg?branch=php8)](https://app.travis-ci.com/swen100/cairo)
 [![Scrutinizer Code Quality](https://scrutinizer-ci.com/g/swen100/cairo/badges/quality-score.png?b=php8)](https://scrutinizer-ci.com/g/swen100/cairo/?branch=php8)
 
 Requirements
@@ -66,6 +65,10 @@ make && make test && make install
 
 `make install` copies `cairo.so` to the right location, but you still need to enable the module
 in your php.ini file.
+
+On Windows there are no prebuilt cairo libraries for MSVC, so cairo has to be built
+from source first. The scripts for that are in [win32/](win32/), see
+[win32/README.md](win32/README.md).
 
 Examples
 ====

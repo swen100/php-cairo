@@ -1,0 +1,2 @@
+# Windows batch files only run reliably with CRLF
+*.bat text eol=crlf
