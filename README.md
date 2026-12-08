@@ -15,23 +15,35 @@ Requirements
  * Cairo 1.8.0+
  * [Eos\DataStructures](http://github.com/swen100/structures) 1.0.1
 
-Additional features are supported up to Cairo version 1.17.0
-
-Features are enabled at compile time based on the library version they are compiled against.
+Features are enabled at compile time based on the cairo version they are compiled
+against, the newest of them at cairo 1.17.0. Built and tested against cairo 1.18.6.
 
 Documentation and information about the underlying library can be found at [cairographics.org](http://cairographics.org/manual/)
 
 Installation
 =============
-There are plans to make this available via [pecl](http://pecl.php.net) and [pickle](https://github.com/FriendsOfPHP/pickle)
-But this is currently the unstable PHP7 version
 
-Until then, please compile and install the both the datastructures and the cairo extensions and enable them in your php.ini file
+There is no pecl release, so both extensions have to be built from source: first
+[Eos\DataStructures](http://github.com/swen100/structures), then this one. See
+Compile below.
+
+Then enable them in your php.ini. **The order matters**: this extension declares
+`eos_datastructures` as a required module and will not load before it.
 
 ```
 extension=eos_datastructures.so
 extension=cairo.so
 ```
+
+On Windows the files are named differently, and there the order counts twice over,
+because `php_cairo.dll` is also linked against the other DLL:
+
+```
+extension=php_eos_datastructures.dll
+extension=php_cairo.dll
+```
+
+`php --ri cairo` then prints the cairo version and the backends that were built in.
 
 Compile
 =============
