@@ -180,6 +180,8 @@ PHP_MINIT_FUNCTION(cairo_font)
             
         CAIRO_FONTWEIGHT_DECLARE_ENUM(NORMAL);
         CAIRO_FONTWEIGHT_DECLARE_ENUM(BOLD);
+
+        return SUCCESS;
 }
 /* }}} */
 

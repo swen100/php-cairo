@@ -90,6 +90,42 @@ extern zend_class_entry* php_cairo_get_fontoptions_ce();
 extern zend_class_entry* php_cairo_get_fontface_ce();
 extern zend_class_entry* php_cairo_get_path_ce();
 
+/* Declared here and not in the FreeType block below: every file calls it. */
+extern void php_cairo_throw_exception(cairo_status_t status);
+
+/* Parses the single argument of a setter that takes either an instance of ce
+   or one of its int values, and returns from the calling method on error.
+   Spelled out as a macro because it has to return from the PHP_METHOD itself. */
+#define CAIRO_PARSE_ENUM_ARG(ce, target) \
+	do { \
+		zval *_enum_zval; \
+		if (zend_parse_parameters_ex(ZEND_PARSE_PARAMS_QUIET | ZEND_PARSE_PARAMS_THROW, \
+				ZEND_NUM_ARGS(), "O", &_enum_zval, (ce)) == FAILURE) { \
+			if (zend_parse_parameters_throw(ZEND_NUM_ARGS(), "l", &(target)) == FAILURE \
+					|| !php_eos_datastructures_check_value((ce), (target))) { \
+				return; \
+			} \
+		} else { \
+			(target) = php_eos_datastructures_get_enum_value(_enum_zval); \
+		} \
+	} while (0)
+
+/* Same, for a setter whose argument may be left out: target then keeps the
+   default it was declared with. */
+#define CAIRO_PARSE_ENUM_ARG_OPTIONAL(ce, target) \
+	do { \
+		zval *_enum_zval; \
+		if (zend_parse_parameters_ex(ZEND_PARSE_PARAMS_QUIET | ZEND_PARSE_PARAMS_THROW, \
+				ZEND_NUM_ARGS(), "O", &_enum_zval, (ce)) == FAILURE) { \
+			if (zend_parse_parameters(ZEND_NUM_ARGS(), "|l", &(target)) != FAILURE \
+					&& !php_eos_datastructures_check_value((ce), (target))) { \
+				return; \
+			} \
+		} else { \
+			(target) = php_eos_datastructures_get_enum_value(_enum_zval); \
+		} \
+	} while (0)
+
 /* Pattern */
 typedef struct _cairo_pattern_object {
         cairo_pattern_t *pattern;
@@ -130,6 +166,9 @@ typedef struct _cairo_surface_object {
         char * buffer;
 	stream_closure *closure;
 	zval parent_zval;
+	/* set for the image Surface::mapToImage() hands out: cairo owns it, and only
+	   Surface::unmapImage() may give it back, so we must not finish or destroy it */
+	zend_bool mapped_image;
 	zend_object std;
 } cairo_surface_object;
 extern cairo_surface_object *cairo_surface_fetch_object(zend_object *object);
@@ -140,6 +179,11 @@ extern cairo_status_t php_cairo_write_func(void *closure, const unsigned char *d
 extern cairo_status_t php_cairo_read_func(void *closure, const unsigned char *data, unsigned int length);
 extern stream_closure *php_cairo_stream_closure(zval *stream_zval, const char *mode, const char *type_error);
 extern void php_cairo_stream_closure_free(stream_closure *closure);
+typedef cairo_surface_t *(*php_cairo_vector_create)(const char *filename, double width, double height);
+typedef cairo_surface_t *(*php_cairo_vector_create_for_stream)(cairo_write_func_t write_func, void *closure, double width, double height);
+extern void php_cairo_vector_surface_construct(INTERNAL_FUNCTION_PARAMETERS, const char *class_name,
+	zend_class_entry *type_error_ce, php_cairo_vector_create create,
+	php_cairo_vector_create_for_stream create_for_stream);
 extern php_stream *php_cairo_closure_stream(stream_closure *closure);
 
 /* Font + FontFace */
@@ -175,7 +219,7 @@ typedef struct _cairo_path_object {
         zend_object std;
 } cairo_path_object;
 extern cairo_path_object *cairo_path_fetch_object(zend_object *object);
-#define Z_CAIRO_PATH_P(zv) cairo_path_fetch_object(Z_OBJ_P(zv));
+#define Z_CAIRO_PATH_P(zv) cairo_path_fetch_object(Z_OBJ_P(zv))
 
 /* Freetype */
 #if defined(CAIRO_HAS_FT_FONT) && defined(HAVE_FREETYPE)
@@ -197,8 +241,6 @@ typedef struct _php_cairo_ft_error {
 } php_cairo_ft_error;
 
 extern php_cairo_ft_error php_cairo_ft_errors[];
-
-extern void php_cairo_throw_exception(cairo_status_t status);
 
 /* Helper for getting FreeType error strings */
 const char* php_cairo_get_ft_error(int error);

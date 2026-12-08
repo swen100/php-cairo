@@ -46,43 +46,8 @@ ZEND_END_ARG_INFO()
        Creates a SVG surface of the specified size in points to be written to filename. */
 PHP_METHOD(CairoSvgSurface, __construct)
 {
-	zval *stream_zval = NULL;
-	stream_closure *closure;
-	double width, height;
-	cairo_surface_object *surface_object;
-
-        ZEND_PARSE_PARAMETERS_START(3,3)
-                Z_PARAM_ZVAL(stream_zval)
-                Z_PARAM_DOUBLE(width)
-                Z_PARAM_DOUBLE(height)
-        ZEND_PARSE_PARAMETERS_END();
-
-	surface_object = Z_CAIRO_SURFACE_P(getThis());
-	if(!surface_object) {
-            return;
-        }
-
-	/* special case - a NULL file is like an "in memory" svg */
-	if(Z_TYPE_P(stream_zval) == IS_NULL) {
-		surface_object->surface = cairo_svg_surface_create(NULL, width, height);
-	/* Otherwise it can be a filename or a PHP stream */
-	} else {
-		if(Z_TYPE_P(stream_zval) != IS_STRING && Z_TYPE_P(stream_zval) != IS_RESOURCE) {
-			zend_throw_exception(ce_cairo_exception, "Cairo\\Surface\\Svg::__construct() expects parameter 1 to be null, a string, or a stream resource", 0);
-			return;
-		}
-
-		closure = php_cairo_stream_closure(stream_zval, "w+b",
-			"Cairo\\Surface\\Svg::__construct() expects parameter 1 to be null, a (not empty) string, or an open stream resource");
-		if (!closure) {
-			return;
-		}
-
-		surface_object->closure = closure;
-		surface_object->surface = cairo_svg_surface_create_for_stream(php_cairo_write_func, (void *)closure, width, height);
-	}
-
-	php_cairo_throw_exception(cairo_surface_status(surface_object->surface));
+	php_cairo_vector_surface_construct(INTERNAL_FUNCTION_PARAM_PASSTHRU, "Cairo\\Surface\\Svg", ce_cairo_exception,
+		cairo_svg_surface_create, cairo_svg_surface_create_for_stream);
 }
 /* }}} */
 

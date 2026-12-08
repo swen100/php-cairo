@@ -95,8 +95,8 @@ PHP_METHOD(CairoTextCluster, __construct)
 	cairo_text_cluster_object *text_cluster_object;
 
 	/* read defaults from object */
-	long num_bytes;
-        long num_glyphs;
+	zend_long num_bytes;
+        zend_long num_glyphs;
 
 	/* Now allow constructor to overwrite them if desired */
         ZEND_PARSE_PARAMETERS_START(2,2)

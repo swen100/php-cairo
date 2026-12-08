@@ -35,37 +35,16 @@
 
 CAIRO_BEGIN_DECLS
 
-#ifdef USE_CAIRO_READ_FUNC_LEN_T
-/*! This is the type for the stream read function. Which must be implemented by
- * the user if cairo_image_surface_create_from_jpeg_stream() is used. Please
- * note that this prototype is slightly different from cairo_read_func_t which
- * is used by cairo_image_surface_create_from_png_stream().
- * This new prototype is defined because the original prototype
- * cairo_read_func_t does not allow to detect truncated reads. This issue was
- * discussed on the cairographics mailinglist, see
- * https://lists.cairographics.org/archives/cairo/2016-March/027298.html
- * @param closure This parameter is directly passed through by
- * cairo_image_surface_create_from_jpeg_stream().
- * @param data Pointer to data buffer which will receive the data.
- * @param length Size of the data buffer in bytes.
- * @return This function must return the actually length that was read into the
- * buffer. This may actually be less than length which indicates an EOF. In
- * case of any fatal unrecoverable error on the input stream -1 shall be
- * returned.
- */
-typedef ssize_t (*cairo_read_func_len_t) (void *closure, unsigned char *data, unsigned int length);
-#endif
-
+/* There is no stream reader here: cairo_read_func_t returns a status, not a byte
+   count, so a reader built on it cannot tell how much it read. Read the whole
+   image yourself and call cairo_image_surface_create_from_jpeg_mem().
+   See https://lists.cairographics.org/archives/cairo/2016-March/027298.html */
 
 cairo_status_t cairo_image_surface_write_to_jpeg_mem(cairo_surface_t *sfc, unsigned char **data, size_t *len, int quality);
 cairo_status_t cairo_image_surface_write_to_jpeg_stream(cairo_surface_t *sfc, cairo_write_func_t write_func, void *closure, int quality);
 cairo_status_t cairo_image_surface_write_to_jpeg(cairo_surface_t *sfc, const char *filename, int quality);
+/* takes ownership of data, which must come from malloc() */
 cairo_surface_t *cairo_image_surface_create_from_jpeg_mem(void *data, size_t len);
-#ifdef USE_CAIRO_READ_FUNC_LEN_T
-cairo_surface_t *cairo_image_surface_create_from_jpeg_stream(cairo_read_func_len_t read_func, void *closure);
-#else
-cairo_surface_t *cairo_image_surface_create_from_jpeg_stream(cairo_read_func_t read_func, void *closure);
-#endif
 cairo_surface_t *cairo_image_surface_create_from_jpeg(const char *filename);
 
 CAIRO_END_DECLS

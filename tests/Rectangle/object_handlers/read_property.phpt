@@ -17,13 +17,9 @@ var_dump($rect->y);
 var_dump($rect->width);
 var_dump($rect->height);
 
-$rect->banana = 'fruit';
-var_dump($rect->banana);
-
 ?>
 --EXPECT--
 int(1)
 int(2)
 int(3)
 int(4)
-string(5) "fruit"

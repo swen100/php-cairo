@@ -60,30 +60,23 @@ static void cairo_scaled_font_free_obj(zend_object *object)
             return;
     }
 
-    if (!Z_ISNULL(intern->font_face) &&
-        !Z_ISUNDEF(intern->font_face)) {
-            Z_TRY_DELREF_P(&intern->font_face);
-            ZVAL_UNDEF(&intern->font_face);
-    }
-    if (!Z_ISNULL(intern->matrix) &&
-        !Z_ISUNDEF(intern->matrix)) {
-            Z_TRY_DELREF_P(&intern->matrix);
-            ZVAL_UNDEF(&intern->matrix);
-    }
-    if (!Z_ISNULL(intern->ctm) &&
-        !Z_ISUNDEF(intern->ctm)) {
-            Z_TRY_DELREF_P(&intern->ctm);
-            ZVAL_UNDEF(&intern->ctm);
-    }
-    if (!Z_ISNULL(intern->font_options) &&
-        !Z_ISUNDEF(intern->font_options)) {
-            Z_TRY_DELREF_P(&intern->font_options);
-            ZVAL_UNDEF(&intern->font_options);
-    }
+    /* cairo first: the font face object below may free the font data
+       this scaled font still uses. */
     if(intern->scaled_font){
             cairo_scaled_font_destroy(intern->scaled_font);
             intern->scaled_font = NULL;
     }
+
+    /* zval_ptr_dtor, not Z_TRY_DELREF: lowering the count alone never frees the
+       object when we hold the last reference. It copes with UNDEF and NULL. */
+    zval_ptr_dtor(&intern->font_face);
+    zval_ptr_dtor(&intern->matrix);
+    zval_ptr_dtor(&intern->ctm);
+    zval_ptr_dtor(&intern->font_options);
+    ZVAL_UNDEF(&intern->font_face);
+    ZVAL_UNDEF(&intern->matrix);
+    ZVAL_UNDEF(&intern->ctm);
+    ZVAL_UNDEF(&intern->font_options);
 
     zend_object_std_dtor(&intern->std);
 }

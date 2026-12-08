@@ -139,6 +139,9 @@ cd <repo>
 <php>\php.exe run-tests.php -q tests
 ```
 
+`run-tests.php` is not part of this repository or of a PHP binary download; copy it
+from the PHP source tarball of the same version (it sits in the top folder).
+
 Do not add `-d extension=...` there. The tests load what they need through
 `--EXTENSIONS--`, and loading it twice makes every test fail on the warning.
 

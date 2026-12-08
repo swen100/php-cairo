@@ -45,44 +45,8 @@ ZEND_END_ARG_INFO()
        Creates a PS surface of the specified size in points to be written to filename. */
 PHP_METHOD(CairoPsSurface, __construct)
 {
-	zval *stream_zval = NULL;
-	stream_closure *closure;
-	double width, height;
-	cairo_surface_object *surface_object;
-
-        ZEND_PARSE_PARAMETERS_START(3,3)
-                Z_PARAM_ZVAL(stream_zval)
-                Z_PARAM_DOUBLE(width)
-                Z_PARAM_DOUBLE(height)
-        ZEND_PARSE_PARAMETERS_END();
-        
-	surface_object = Z_CAIRO_SURFACE_P(getThis());
-	if(!surface_object) {
-            return;
-        }
-
-	/* special case - a NULL file is like an "in memory" surface
-	   notice it uses the regular create cairo method, not create for stream */
-	if(Z_TYPE_P(stream_zval) == IS_NULL) {
-		surface_object->surface = cairo_ps_surface_create(NULL, width, height);
-	/* Otherwise it can be a filename or a PHP stream */
-	} else {
-		if(Z_TYPE_P(stream_zval) != IS_STRING && Z_TYPE_P(stream_zval) != IS_RESOURCE) {
-			zend_throw_exception(zend_ce_type_error, "Cairo\\Surface\\Ps::__construct() expects parameter 1 to be null, a string, or a stream resource", 0);
-			return;
-		}
-
-		closure = php_cairo_stream_closure(stream_zval, "w+b",
-			"Cairo\\Surface\\Ps::__construct() expects parameter 1 to be null, a (not empty) string, or an open stream resource");
-		if (!closure) {
-			return;
-		}
-
-		surface_object->closure = closure;
-		surface_object->surface = cairo_ps_surface_create_for_stream(php_cairo_write_func, (void *)closure, width, height);
-	}
-
-	php_cairo_throw_exception(cairo_surface_status(surface_object->surface));
+	php_cairo_vector_surface_construct(INTERNAL_FUNCTION_PARAM_PASSTHRU, "Cairo\\Surface\\Ps", zend_ce_type_error,
+		cairo_ps_surface_create, cairo_ps_surface_create_for_stream);
 }
 /* }}} */
 

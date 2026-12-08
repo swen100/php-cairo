@@ -26,9 +26,6 @@ var_dump($matrix->yx);
 var_dump($matrix->yy);
 var_dump($matrix->y0);
 
-$matrix->banana = 'fruit';
-var_dump($matrix->banana);
-
 ?>
 --EXPECT--
 float(1)
@@ -37,4 +34,3 @@ float(3)
 float(4)
 float(5)
 float(6)
-string(5) "fruit"

@@ -57,37 +57,31 @@
 #endif
 #endif
 
+#include <setjmp.h>
+
 #include <cairo.h>
 #include "php_cairo_internal.h"
 
 #if defined(HAVE_LIBJPEG) && !defined(PHP_CAIRO_NO_JPEG)
 
+/*! libjpeg's default error handler calls exit(), which would take the whole PHP
+ * process down on a corrupt image. This one jumps back to the caller instead.
+ */
+struct cj_error_mgr
+{
+   struct jpeg_error_mgr pub;
+   jmp_buf jmp;
+};
+
+static void cj_error_exit(j_common_ptr cinfo)
+{
+   longjmp(((struct cj_error_mgr *) cinfo->err)->jmp, 1);
+}
+
 /*! Macro to activate main() function. This is only used for testing. Comment
  * it out (#undef) if you link this file to your own program.
  */
 //
-/*! Define this to use an alternate implementation of
- * cairo_image_surface_create_from_jpeg() which fstat(3)s the file before
- * reading (see below). For huge files this /may/ be slightly faster.
- */
-#undef CAIRO_JPEG_USE_FSTAT
-
-/*! This is the read block size for the stream reader
- * cairo_image_surface_create_from_jpeg_stream().
- */
-#ifdef USE_CAIRO_READ_FUNC_LEN_T
-#define CAIRO_JPEG_IO_BLOCK_SIZE 4096
-#else
-/*! Block size has to be one if cairo_read_func_t is in use because of the lack
- * to detect EOF (truncated reads).
- */
-#define CAIRO_JPEG_IO_BLOCK_SIZE 1
-/*! In case of original cairo_read_func_t is used fstat() should be used for
- * performance reasons (see CAIRO_JPEG_USE_FSTAT above).
- */
-#define CAIRO_JPEG_USE_FSTAT
-#endif
-
 #ifndef LIBJPEG_TURBO_VERSION
 /*! This function makes a covnersion for "odd" pixel sizes which typically is a
  * conversion from a 3-byte to a 4-byte (or more) pixel size or vice versa.
@@ -319,7 +313,9 @@ cairo_status_t cairo_image_surface_write_to_jpeg(cairo_surface_t *sfc, const cha
 /*! This function decompresses a JPEG image from a memory buffer and creates a
  * Cairo image surface.
  * @param data Pointer to JPEG data (i.e. the full contents of a JPEG file read
- * into this buffer).
+ * into this buffer). It must come from malloc(3). This function takes ownership
+ * of it on every path: it is attached to the surface as its JPEG mime data and
+ * freed with the surface, or freed here if the image cannot be decoded.
  * @param len Length of buffer in bytes.
  * @return Returns a pointer to a cairo_surface_t structure. It should be
  * checked with cairo_surface_status() for errors.
@@ -327,12 +323,23 @@ cairo_status_t cairo_image_surface_write_to_jpeg(cairo_surface_t *sfc, const cha
 cairo_surface_t *cairo_image_surface_create_from_jpeg_mem(void *data, size_t len)
 {
    struct jpeg_decompress_struct cinfo;
-   struct jpeg_error_mgr jerr;
+   struct cj_error_mgr jerr;
    JSAMPROW row_pointer[1];
-   cairo_surface_t *sfc;
- 
+   /* volatile: it is set after setjmp() and read again after longjmp() */
+   cairo_surface_t *volatile sfc = NULL;
+
    // initialize jpeg decompression structures
-   cinfo.err = jpeg_std_error(&jerr);
+   cinfo.err = jpeg_std_error(&jerr.pub);
+   jerr.pub.error_exit = cj_error_exit;
+   if (setjmp(jerr.jmp))
+   {
+      // libjpeg gave up on the image: clean up and report instead of exiting
+      jpeg_destroy_decompress(&cinfo);
+      if (sfc != NULL)
+         cairo_surface_destroy(sfc);
+      free(data);
+      return cairo_image_surface_create(CAIRO_FORMAT_INVALID, 0, 0);
+   }
    jpeg_create_decompress(&cinfo);
    jpeg_mem_src(&cinfo, data, len);
    (void) jpeg_read_header(&cinfo, TRUE);
@@ -355,6 +362,7 @@ cairo_surface_t *cairo_image_surface_create_from_jpeg_mem(void *data, size_t len
    if (cairo_surface_status(sfc) != CAIRO_STATUS_SUCCESS)
    {
       jpeg_destroy_decompress(&cinfo);
+      free(data);
       return sfc;
    }
 
@@ -375,80 +383,15 @@ cairo_surface_t *cairo_image_surface_create_from_jpeg_mem(void *data, size_t len
    (void) jpeg_finish_decompress(&cinfo);
    jpeg_destroy_decompress(&cinfo);
 
-   // set jpeg mime data
-   // cairo_surface_set_mime_data(sfc, CAIRO_MIME_TYPE_JPEG, data, len, free, data);
-   // don't free data
-   cairo_surface_set_mime_data(sfc, CAIRO_MIME_TYPE_JPEG, data, len, free, NULL);
+   // hand the buffer to cairo, which frees it with the surface
+   if (cairo_surface_set_mime_data(sfc, CAIRO_MIME_TYPE_JPEG, data, len, free, data)
+         != CAIRO_STATUS_SUCCESS)
+      free(data);
 
    return sfc;
 }
 
 
-/*! This function reads a JPEG image from a stream and creates a Cairo image
- * surface.
- * @param read_func Pointer to function which reads data.
- * @param closure Pointer which is passed to read_func().
- * @return Returns a pointer to a cairo_surface_t structure. It should be
- * checked with cairo_surface_status() for errors.
- * @note If the surface returned is invalid you can use errno(3) to determine
- * further reasons. Errno is set according to realloc(3). If you
- * intend to check errno you shall set it to 0 before calling this function
- * because it modifies errno only in case of an error.
- */
-#ifdef USE_CAIRO_READ_FUNC_LEN_T
-cairo_surface_t *cairo_image_surface_create_from_jpeg_stream(cairo_read_func_len_t read_func, void *closure)
-#else
-cairo_surface_t *cairo_image_surface_create_from_jpeg_stream(cairo_read_func_t read_func, void *closure)
-#endif
-{
-   cairo_surface_t *sfc;
-   unsigned char *data, *tmp;
-   ssize_t len, rlen;
-   int eof = 0;
-
-   // read all data into memory buffer in blocks of CAIRO_JPEG_IO_BLOCK_SIZE 
-   for (len = 0, data = NULL; !eof; len += rlen)
-   {
-      // grow memory buffer and check for error
-      if ((tmp = realloc(data, len + CAIRO_JPEG_IO_BLOCK_SIZE)) == NULL)
-         break;
-      data = tmp;
-
-      // read bytes into buffer and check for error
-      rlen = read_func(closure, data + len, CAIRO_JPEG_IO_BLOCK_SIZE);
-#ifdef USE_CAIRO_READ_FUNC_LEN_T
-      // check for error
-      if (rlen == -1)
-         break;
-
-      // check if EOF occured
-      if (rlen < CAIRO_JPEG_IO_BLOCK_SIZE)
-         eof++;
-#else
-      // check for error
-      if (rlen == CAIRO_STATUS_READ_ERROR)
-         eof++;
-#endif
-   }
-
-   // check for error in read loop
-   if (!eof)
-   {
-      free(data);
-      return cairo_image_surface_create(CAIRO_FORMAT_INVALID, 0, 0);
-   }
-
-   // call jpeg decompression and return surface
-   sfc = cairo_image_surface_create_from_jpeg_mem(data, len);
-   if (cairo_surface_status(sfc) != CAIRO_STATUS_SUCCESS) {
-      free(data);
-    }
-
-   return sfc;
-}
-
-
-#ifdef CAIRO_JPEG_USE_FSTAT
 /*! This function reads an JPEG image from a file an creates a Cairo image
  * surface. Internally the filesize is determined with fstat(2) and then the
  * whole data is read at once.
@@ -486,55 +429,5 @@ cairo_surface_t *cairo_image_surface_create_from_jpeg(const char *filename)
 
    return cairo_image_surface_create_from_jpeg_mem(data, stat.st_size);
 }
-
-#else
-
-
-/*! This is the read function which is called by
- * cairo_image_surface_create_from_jpeg_stream() (non-fstat-version below). It
- * is not exported.
- */
-#ifdef USE_CAIRO_READ_FUNC_LEN_T
-static ssize_t cj_read(void *closure, unsigned char *data, unsigned int length)
-{
-   return read((intptr_t) closure, data, length);
-}
-#else
-static cairo_status_t cj_read(void *closure, unsigned char *data, unsigned int length)
-{
-   return read((intptr_t) closure, data, length) < length ? CAIRO_STATUS_READ_ERROR : CAIRO_STATUS_SUCCESS;
-}
-#endif
-
-
-/*! This function reads an JPEG image from a file an creates a Cairo image
- * surface. Internally the function calls
- * cairo_image_surface_create_from_jpeg_stream() to actually read the data.
- * @param filename Pointer to filename of JPEG file.
- * @return Returns a pointer to a cairo_surface_t structure. It should be
- * checked with cairo_surface_status() for errors.
- * @note If the returned surface is invalid you can use errno to determine
- * further reasons. Errno is set according to fopen(3) and malloc(3). If you
- * intend to check errno you shall set it to 0 before calling this function
- * because it does not modify errno itself.
- */
-cairo_surface_t *cairo_image_surface_create_from_jpeg(const char *filename)
-{
-   cairo_surface_t *sfc;
-   int infile;
-
-   // open input file
-   if ((infile = open(filename, O_RDONLY)) == -1)
-      return cairo_image_surface_create(CAIRO_FORMAT_INVALID, 0, 0);
-
-   // call stream loading function
-   sfc = cairo_image_surface_create_from_jpeg_stream(cj_read, (void*)(intptr_t) infile);
-   close(infile);
-
-   return sfc;
-}
-
-#endif
-
 
 #endif

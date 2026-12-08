@@ -91,7 +91,7 @@ PHP_METHOD(CairoGlyph, __construct)
 	cairo_glyph_object *glyph_object;
 
 	/* read defaults from object */
-	unsigned long index; //cairo_glyph_get_property_value(Z_OBJ_P(getThis()), "index");
+	zend_long index; //cairo_glyph_get_property_value(Z_OBJ_P(getThis()), "index");
         double x = 0.0; //cairo_glyph_get_property_value(Z_OBJ_P(getThis()), "x");
 	double y = 0.0; //cairo_glyph_get_property_value(Z_OBJ_P(getThis()), "y");
 

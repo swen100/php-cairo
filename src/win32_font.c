@@ -46,10 +46,10 @@
         if (Z_TYPE_P(tmp) != IS_LONG) \
             zend_error(E_WARNING, "cairo_win32_font_face_create() expects key '"#name"' to be of type long"); \
         else \
-            lfont.##name = Z_LVAL_P(tmp); \
+            lfont.name = Z_LVAL_P(tmp); \
     } \
     else \
-        lfont.##name = defaultval;
+        lfont.name = defaultval;
         
 /** Same as before but casts return to BYTE */
 #define LFONT_FIND_LONGB(name, defaultval) \
@@ -57,20 +57,20 @@
         if (Z_TYPE_P(tmp) != IS_LONG) \
             zend_error(E_WARNING, "cairo_win32_font_face_create() expects key '"#name"' to be of type long"); \
         else \
-            lfont.##name = (BYTE)Z_LVAL_P(tmp); \
+            lfont.name = (BYTE)Z_LVAL_P(tmp); \
     } \
     else \
-        lfont.##name = (BYTE)defaultval;
+        lfont.name = (BYTE)defaultval;
             
 #define LFONT_FIND_BOOL(name, defaultval) \
     if ((tmp = zend_hash_str_find(Z_ARRVAL_P(font_options), #name, sizeof(#name)-1)) != NULL) { \
         if (Z_TYPE_P(tmp) != IS_TRUE && Z_TYPE_P(tmp) != IS_FALSE) \
             zend_error(E_WARNING, "cairo_win32_font_face_create() expects key '"#name"' to be of type bool"); \
         else \
-            lfont.##name = Z_TYPE_P(tmp) == IS_TRUE ? 1 : 0; \
+            lfont.name = Z_TYPE_P(tmp) == IS_TRUE ? 1 : 0; \
     } \
     else \
-        lfont.##name = defaultval;
+        lfont.name = defaultval;
 
 zend_class_entry *ce_cairo_win32font;
 /** These classes are containers for constants defined in WinGdi.h, etc. */
@@ -97,7 +97,9 @@ ZEND_END_ARG_INFO()
 PHP_METHOD(CairoWin32FontFace, __construct)
 {
     cairo_font_face_object *font_face;
-    LOGFONT     lfont;
+    /* zeroed: a key with the wrong type leaves its field untouched below, and
+       lfEscapement is never set from the array at all */
+    LOGFONT     lfont = {0};
     HFONT       hfont;
     zval        *font_options = NULL;
     zval        *tmp;
@@ -114,6 +116,7 @@ PHP_METHOD(CairoWin32FontFace, __construct)
         LFONT_FIND_LONG(lfWidth, 0);
         LFONT_FIND_LONG(lfWeight, FW_DONTCARE);
         LFONT_FIND_LONG(lfOrientation, 0);
+        LFONT_FIND_LONG(lfEscapement, 0);
         LFONT_FIND_BOOL(lfItalic, FALSE);
         LFONT_FIND_BOOL(lfUnderline, FALSE);
         LFONT_FIND_BOOL(lfStrikeOut, FALSE);
@@ -127,7 +130,8 @@ PHP_METHOD(CairoWin32FontFace, __construct)
             if (Z_TYPE_P(tmp) != IS_STRING) {
                 zend_error(E_WARNING, "cairo\\FontFace\\Win32::__construct() expects key 'lfFaceName' to be of type string");
             } else {
-                lstrcpy(lfont.lfFaceName, Z_STRVAL_P(tmp));
+                /* lfFaceName is LF_FACESIZE chars; lstrcpy() would write past it */
+                lstrcpyn(lfont.lfFaceName, Z_STRVAL_P(tmp), LF_FACESIZE);
             }
         } else {
             lstrcpy(lfont.lfFaceName, "");

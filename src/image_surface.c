@@ -299,6 +299,9 @@ PHP_METHOD(CairoImageSurface, createFromJpeg)
 	cairo_surface_object *surface_object;
 	zval *stream_zval = NULL;
 	stream_closure *closure;
+	php_stream *stream;
+	zend_string *jpeg_data;
+	void *buffer;
 
         ZEND_PARSE_PARAMETERS_START(1,1)
                 Z_PARAM_ZVAL(stream_zval)
@@ -313,8 +316,30 @@ PHP_METHOD(CairoImageSurface, createFromJpeg)
 		return;
 	}
 
-	surface_object->closure = closure;
-	surface_object->surface = cairo_image_surface_create_from_jpeg_stream((cairo_read_func_t) php_cairo_read_func, (void *)closure);
+	/* read it in one go: there is no stream reader for JPEG, because cairo_read_func_t
+	   cannot report a short read. libjpeg wants the whole image in memory anyway. */
+	stream = php_cairo_closure_stream(closure);
+	jpeg_data = stream ? php_stream_copy_to_mem(stream, PHP_STREAM_COPY_ALL, 0) : NULL;
+	php_cairo_stream_closure_free(closure);
+
+	if (!jpeg_data || ZSTR_LEN(jpeg_data) == 0) {
+		if (jpeg_data) {
+			zend_string_release(jpeg_data);
+		}
+		php_cairo_throw_exception(CAIRO_STATUS_READ_ERROR);
+		return;
+	}
+
+	/* malloc, not emalloc: cairo frees this buffer itself when the surface goes */
+	buffer = malloc(ZSTR_LEN(jpeg_data));
+	if (!buffer) {
+		zend_string_release(jpeg_data);
+		php_cairo_throw_exception(CAIRO_STATUS_NO_MEMORY);
+		return;
+	}
+	memcpy(buffer, ZSTR_VAL(jpeg_data), ZSTR_LEN(jpeg_data));
+	surface_object->surface = cairo_image_surface_create_from_jpeg_mem(buffer, ZSTR_LEN(jpeg_data));
+	zend_string_release(jpeg_data);
 
 	php_cairo_throw_exception(cairo_surface_status(surface_object->surface));
 }

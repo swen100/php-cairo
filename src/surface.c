@@ -77,6 +77,7 @@ PHP_METHOD(CairoSurface, createSimilar)
 {
 	cairo_surface_object *surface_object, *new_surface_object;
 	cairo_surface_t *new_surface;
+	zend_class_entry *new_surface_ce;
 	zend_long content;
 	double width, height;
 
@@ -93,7 +94,12 @@ PHP_METHOD(CairoSurface, createSimilar)
 	new_surface = cairo_surface_create_similar(surface_object->surface, content, width, height);
 
 	/* we can't always rely on the same type of surface being returned, so we use php_cairo_get_surface_ce */
-        object_init_ex(return_value, php_cairo_get_surface_ce(new_surface));
+	new_surface_ce = php_cairo_get_surface_ce(new_surface);
+	if (!new_surface_ce) {
+		cairo_surface_destroy(new_surface);
+		return;
+	}
+        object_init_ex(return_value, new_surface_ce);
 	new_surface_object = Z_CAIRO_SURFACE_P(return_value);
         
 	if(!new_surface_object) {
@@ -118,6 +124,7 @@ PHP_METHOD(CairoSurface, createSimilarImage)
 {
 	cairo_surface_object *surface_object, *new_surface_object;
 	cairo_surface_t *new_surface;
+	zend_class_entry *new_surface_ce;
 	zend_long format;
 	double width, height;
 
@@ -134,7 +141,12 @@ PHP_METHOD(CairoSurface, createSimilarImage)
 	new_surface = cairo_surface_create_similar_image(surface_object->surface, format, width, height);
 
         /* --> because of used method php_cairo_get_surface_ce() should always give 'ce_cairo_imagesurface' */
-        object_init_ex(return_value, php_cairo_get_surface_ce(new_surface));
+	new_surface_ce = php_cairo_get_surface_ce(new_surface);
+	if (!new_surface_ce) {
+		cairo_surface_destroy(new_surface);
+		return;
+	}
+        object_init_ex(return_value, new_surface_ce);
 	new_surface_object = Z_CAIRO_SURFACE_P(return_value);
         
 	if(!new_surface_object) {
@@ -579,19 +591,20 @@ PHP_METHOD(CairoSurface, mapToImage)
         if (rectangle_zval != NULL && Z_TYPE_P(rectangle_zval) == IS_OBJECT ) {
                 rectangle_object = Z_CAIRO_RECTANGLE_P(rectangle_zval);
                 new_surface = cairo_surface_map_to_image(surface_object->surface, rectangle_object->rect);
-                cairo_surface_reference(new_surface);
         } else {
                 new_surface = cairo_surface_map_to_image(surface_object->surface, NULL);
         }
 
         object_init_ex(return_value, ce_cairo_imagesurface);
 	new_surface_object = Z_CAIRO_SURFACE_P(return_value);
-        
+
 	if(!new_surface_object) {
 		return;
         }
-        
+
 	new_surface_object->surface = new_surface;
+	/* cairo keeps ownership until unmapImage() gives it back */
+	new_surface_object->mapped_image = 1;
         php_cairo_throw_exception(cairo_surface_status(surface_object->surface));
 }
 /* }}} */
@@ -621,9 +634,19 @@ PHP_METHOD(CairoSurface, unmapImage)
         if(!image_surface_object) {
             return;
         }
-        
+
+        if (!image_surface_object->mapped_image) {
+            zend_throw_exception(ce_cairo_exception,
+                "Cairo\\Surface::unmapImage() expects parameter 1 to be a surface returned by Cairo\\Surface::mapToImage()", 0);
+            return;
+        }
+
         cairo_surface_unmap_image(surface_object->surface, image_surface_object->surface);
-        
+
+        /* cairo has destroyed it; the PHP object must not touch it again */
+        image_surface_object->surface = NULL;
+        image_surface_object->mapped_image = 0;
+
         php_cairo_throw_exception(cairo_surface_status(surface_object->surface));
 }
 /* }}} */
@@ -726,9 +749,21 @@ static void cairo_surface_free_obj(zend_object *object)
             return;
     }
 
-    /* cairo first: finish() can still touch the pixel buffer below */
+    /* A mapToImage() surface belongs to cairo: destroying it trips an assertion
+       inside cairo. Dropped without unmapImage(), it stays mapped - that is the
+       caller's doing, and leaking it beats aborting the process. */
+    if (intern->mapped_image) {
+            intern->surface = NULL;
+    }
+
+    /* cairo first: finish() can still touch the pixel buffer below.
+       Only an object that owns a buffer or a stream finishes the surface; any
+       other object (getTarget(), acquire()'s target) merely holds a reference,
+       and finishing would wreck the surface for everyone else using it. */
     if (intern->surface) {
-            cairo_surface_finish(intern->surface);
+            if (intern->buffer || intern->closure) {
+                    cairo_surface_finish(intern->surface);
+            }
             cairo_surface_destroy(intern->surface);
             intern->surface = NULL;
     }
@@ -805,7 +840,11 @@ stream_closure *php_cairo_stream_closure(zval *stream_zval, const char *mode, co
 		return closure;
 	}
 
-	if (Z_TYPE_P(stream_zval) == IS_RESOURCE && Z_RES_P(stream_zval)->type >= 0 && Z_RES_P(stream_zval)->ptr) {
+	/* It has to be a *stream* resource. Any other kind (a stream context, say) would
+	   hand us a pointer to something else entirely, which we would then write through. */
+	if (Z_TYPE_P(stream_zval) == IS_RESOURCE && Z_RES_P(stream_zval)->ptr &&
+			(Z_RES_P(stream_zval)->type == php_file_le_stream() ||
+			 Z_RES_P(stream_zval)->type == php_file_le_pstream())) {
 		closure = ecalloc(1, sizeof(stream_closure));
 		ZVAL_COPY(&closure->stream_zval, stream_zval);
 		return closure;
@@ -830,6 +869,57 @@ void php_cairo_stream_closure_free(stream_closure *closure)
 		zval_ptr_dtor(&closure->stream_zval);
 	}
 	efree(closure);
+}
+/* }}} */
+
+/* {{{ php_cairo_vector_surface_construct
+   The PDF, PS and SVG constructors differ only in these two cairo calls, the class
+   name and the exception class. The class stays per caller because the tests pin it:
+   SVG throws Cairo\Exception for a wrong type, PDF and PS throw TypeError. */
+void php_cairo_vector_surface_construct(INTERNAL_FUNCTION_PARAMETERS, const char *class_name,
+		zend_class_entry *type_error_ce, php_cairo_vector_create create,
+		php_cairo_vector_create_for_stream create_for_stream)
+{
+	zval *stream_zval = NULL;
+	stream_closure *closure;
+	double width, height;
+	cairo_surface_object *surface_object;
+	char type_error[160];
+
+	ZEND_PARSE_PARAMETERS_START(3,3)
+		Z_PARAM_ZVAL(stream_zval)
+		Z_PARAM_DOUBLE(width)
+		Z_PARAM_DOUBLE(height)
+	ZEND_PARSE_PARAMETERS_END();
+
+	surface_object = Z_CAIRO_SURFACE_P(getThis());
+	if (!surface_object) {
+		return;
+	}
+
+	/* special case - a NULL file is like an "in memory" surface */
+	if (Z_TYPE_P(stream_zval) == IS_NULL) {
+		surface_object->surface = create(NULL, width, height);
+	/* Otherwise it can be a filename or a PHP stream */
+	} else {
+		if (Z_TYPE_P(stream_zval) != IS_STRING && Z_TYPE_P(stream_zval) != IS_RESOURCE) {
+			zend_throw_exception_ex(type_error_ce, 0,
+				"%s::__construct() expects parameter 1 to be null, a string, or a stream resource", class_name);
+			return;
+		}
+
+		snprintf(type_error, sizeof(type_error),
+			"%s::__construct() expects parameter 1 to be null, a (not empty) string, or an open stream resource", class_name);
+		closure = php_cairo_stream_closure(stream_zval, "w+b", type_error);
+		if (!closure) {
+			return;
+		}
+
+		surface_object->closure = closure;
+		surface_object->surface = create_for_stream(php_cairo_write_func, (void *)closure, width, height);
+	}
+
+	php_cairo_throw_exception(cairo_surface_status(surface_object->surface));
 }
 /* }}} */
 
@@ -939,7 +1029,9 @@ zend_class_entry* php_cairo_get_surface_ce(cairo_surface_t *surface)
                 break;
 
             default:
-                php_error(E_WARNING, "Unsupported Cairo Surface Type");
+                /* NULL only ever reaches a caller that checks it: object_init_ex()
+                   would read through it */
+                zend_throw_exception(ce_cairo_exception, "Unsupported Cairo surface type", 0);
                 return NULL;
         }
         return type;

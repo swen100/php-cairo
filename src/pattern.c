@@ -19,6 +19,8 @@
 #include <cairo.h>
 #include <php.h>
 #include <zend_exceptions.h>
+#include <zend_interfaces.h>
+#include <limits.h>
 
 #include <ext/eos_datastructures/php_eos_datastructures_api.h>
 
@@ -85,10 +87,13 @@ zend_class_entry* php_cairo_get_pattern_ce(cairo_pattern_t *pattern)
 			type = ce_cairo_pattern_mesh;
 			break;
 		case CAIRO_PATTERN_TYPE_RASTER_SOURCE:
-			type = ce_cairo_pattern_raster;
-			break;
+			/* abstract: only the PHP object that created it can stand for it */
+			zend_throw_exception(ce_cairo_exception, "Cannot wrap a Cairo\\Pattern\\RasterSource again", 0);
+			return NULL;
 		default:
-			php_error(E_WARNING, "Unsupported Cairo Surface Type");
+			/* NULL only ever reaches a caller that checks it: object_init_ex()
+			   would read through it */
+			zend_throw_exception(ce_cairo_exception, "Unsupported Cairo pattern type", 0);
 			return NULL;
 	}
 	return type;
@@ -183,20 +188,8 @@ PHP_METHOD(CairoPattern, setExtend)
 {
 	cairo_pattern_object *pattern_object;
 	zend_long extend = 0;
-	zval *extend_enum;
-        
-        if (zend_parse_parameters_ex(ZEND_PARSE_PARAMS_QUIET|ZEND_PARSE_PARAMS_THROW,
-		ZEND_NUM_ARGS(), "O", &extend_enum, ce_cairo_extend) == FAILURE) {
-		if (zend_parse_parameters_throw(ZEND_NUM_ARGS(), "l", &extend) == FAILURE) {
-                    return;
-                } else {
-			if(!php_eos_datastructures_check_value(ce_cairo_extend, extend)) {
-				return;
-			}
-		}
-	} else {
-		extend = php_eos_datastructures_get_enum_value(extend_enum);
-	}
+
+	CAIRO_PARSE_ENUM_ARG(ce_cairo_extend, extend);
 
 	pattern_object = cairo_pattern_object_get(getThis());
 	if(!pattern_object) {
@@ -240,20 +233,8 @@ PHP_METHOD(CairoPattern, setFilter)
 {
 	cairo_pattern_object *pattern_object;
 	zend_long filter = 0;
-	zval *filter_enum;
-        
-	if (zend_parse_parameters_ex(ZEND_PARSE_PARAMS_QUIET|ZEND_PARSE_PARAMS_THROW,
-		ZEND_NUM_ARGS(), "O", &filter_enum, ce_cairo_filter) == FAILURE) {
-		if (zend_parse_parameters_throw(ZEND_NUM_ARGS(), "l", &filter) == FAILURE) {
-			return;
-		} else {
-			if(!php_eos_datastructures_check_value(ce_cairo_filter, filter)) {
-				return;
-			}
-		}
-	} else {
-		filter = php_eos_datastructures_get_enum_value(filter_enum);
-	}
+
+	CAIRO_PARSE_ENUM_ARG(ce_cairo_filter, filter);
 
 	pattern_object = cairo_pattern_object_get(getThis());
 	if(!pattern_object) {
@@ -344,7 +325,9 @@ PHP_METHOD(CairoPatternSolid, __construct)
 		return;
 	}
 
-	if(!alpha) {
+	/* count the arguments: an explicit alpha of 0.0 means fully transparent,
+	   and !alpha would read that as "no alpha given" */
+	if(ZEND_NUM_ARGS() < 4) {
 		pattern_object->pattern = cairo_pattern_create_rgb(red, green, blue);
 	} else {
 		pattern_object->pattern = cairo_pattern_create_rgba(red, green, blue, alpha);
@@ -473,9 +456,13 @@ PHP_METHOD(CairoPatternGradient, getColorStopRgba)
 		return;
 	}
 	status = cairo_pattern_get_color_stop_rgba(pattern_object->pattern, index, &offset, &red, &green, &blue, &alpha);
-        php_cairo_throw_exception(status);
-        
+        if (status != CAIRO_STATUS_SUCCESS) {
+                php_cairo_throw_exception(status);
+                return;
+        }
+
 	array_init(return_value);
+	add_assoc_double(return_value, "offset", offset);
 	add_assoc_double(return_value, "red", red);
 	add_assoc_double(return_value, "green", green);
 	add_assoc_double(return_value, "blue", blue);
@@ -695,6 +682,7 @@ PHP_METHOD(CairoPatternSurface, getSurface)
         cairo_surface_object *surface_object;
 	cairo_surface_t *surface;
         cairo_status_t status;
+        zend_class_entry *surface_ce;
 
 	ZEND_PARSE_PARAMETERS_NONE();
 
@@ -720,9 +708,11 @@ PHP_METHOD(CairoPatternSurface, getSurface)
 	/* Otherwise we spawn a new object */
 	} else {
                 /* we can't always rely on the same type of surface being returned, so we use php_cairo_get_surface_ce */
-		object_init_ex(return_value, php_cairo_get_surface_ce(surface));	
-                
-                //cairo_surface_create_object(php_cairo_get_surface_ce(surface));
+		surface_ce = php_cairo_get_surface_ce(surface);
+		if (!surface_ce) {
+			return;
+		}
+		object_init_ex(return_value, surface_ce);
                 surface_object = Z_CAIRO_SURFACE_P(return_value);
 
                 /* if there IS a value in surface, destroy it cause we're getting a new one */
@@ -1121,56 +1111,261 @@ PHP_METHOD(CairoPatternMesh, getCornerColorRgba)
     \Cairo\Pattern\RasterSource Class API
 ------------------------------------------------------------------ */
 
+/* What cairo hands back to every raster source callback. Copies of the pattern
+   (a recording surface makes one per drawing command) carry the same pointer, so
+   it is counted, and it can outlive the PHP object: obj is NULL once that is gone,
+   and the callbacks then do nothing. */
+typedef struct _php_cairo_raster_source {
+	zend_object *obj;	/* not a reference: the object owns the pattern, not the other way round */
+	uint32_t refcount;	/* the pattern itself plus every copy cairo made of it */
+	HashTable acquired;	/* what acquire() returned, kept alive until release() */
+} php_cairo_raster_source;
+
+/* Calls a method of the PHP object, leaving retval UNDEF when it cannot.
+   cairo calls back from inside destroy and finish too, so this can run while
+   another object is freed, even at shutdown: with the executor gone
+   zend_call_method() would stop the process with a fatal error. */
+static void php_cairo_raster_call(php_cairo_raster_source *rs, const char *name, size_t name_len,
+		zval *retval, uint32_t argc, zval *arg1, zval *arg2)
+{
+	ZVAL_UNDEF(retval);
+	if (!EG(active) || EG(exception)) {
+		return;
+	}
+	zend_call_method(rs->obj, rs->obj->ce, NULL, name, name_len, retval, argc, arg1, arg2);
+}
+
+/* For snapshot(), copy() and finish(), which only report back. cairo has no
+   status for "the callback failed", READ_ERROR is the closest. */
+static cairo_status_t php_cairo_raster_notify(php_cairo_raster_source *rs, const char *name, size_t name_len)
+{
+	zval retval;
+
+	if (!rs->obj) {
+		return CAIRO_STATUS_SUCCESS;
+	}
+	php_cairo_raster_call(rs, name, name_len, &retval, 0, NULL, NULL);
+	zval_ptr_dtor(&retval);
+	return EG(exception) ? CAIRO_STATUS_READ_ERROR : CAIRO_STATUS_SUCCESS;
+}
+
+static cairo_surface_t *php_cairo_raster_acquire(cairo_pattern_t *pattern, void *data,
+		cairo_surface_t *target, const cairo_rectangle_int_t *extents)
+{
+	php_cairo_raster_source *rs = data;
+	zend_class_entry *target_ce;
+	zval target_zval, extents_zval, retval;
+	cairo_surface_t *surface;
+
+	if (!rs->obj || !extents || EG(exception)) {
+		return NULL;
+	}
+
+	target_ce = php_cairo_get_surface_ce(target);
+	if (!target_ce) {
+		return NULL;
+	}
+	object_init_ex(&target_zval, target_ce);
+	Z_CAIRO_SURFACE_P(&target_zval)->surface = cairo_surface_reference(target);
+
+	object_init_ex(&extents_zval, ce_cairo_rectangle);
+	*Z_CAIRO_RECTANGLE_P(&extents_zval)->rect = *extents;
+
+	php_cairo_raster_call(rs, "acquire", sizeof("acquire")-1, &retval, 2, &target_zval, &extents_zval);
+	zval_ptr_dtor(&target_zval);
+	zval_ptr_dtor(&extents_zval);
+
+	if (Z_TYPE(retval) == IS_OBJECT && instanceof_function(Z_OBJCE(retval), ce_cairo_surface)
+			&& Z_CAIRO_SURFACE_P(&retval)->surface) {
+		/* cairo gives this reference back through release() */
+		surface = cairo_surface_reference(Z_CAIRO_SURFACE_P(&retval)->surface);
+		/* the PHP object goes in here, not away: its free handler can free the pixels */
+		zend_hash_next_index_insert(&rs->acquired, &retval);
+		return surface;
+	}
+
+	if (Z_TYPE(retval) != IS_UNDEF && !EG(exception)) {
+		zend_throw_exception(zend_ce_type_error,
+			"Cairo\\Pattern\\RasterSource::acquire() must return a Cairo\\Surface", 0);
+	}
+	zval_ptr_dtor(&retval);
+	return NULL;
+}
+
+static void php_cairo_raster_release(cairo_pattern_t *pattern, void *data, cairo_surface_t *surface)
+{
+	php_cairo_raster_source *rs = data;
+	zend_ulong index;
+	zval *entry, retval;
+
+	ZEND_HASH_FOREACH_NUM_KEY_VAL(&rs->acquired, index, entry) {
+		if (Z_CAIRO_SURFACE_P(entry)->surface == surface) {
+			if (rs->obj && !EG(exception)) {
+				php_cairo_raster_call(rs, "release", sizeof("release")-1, &retval, 1, entry, NULL);
+				zval_ptr_dtor(&retval);
+			}
+			/* our reference first: dropping the PHP object may free the pixels */
+			cairo_surface_destroy(surface);
+			zend_hash_index_del(&rs->acquired, index);
+			return;
+		}
+	} ZEND_HASH_FOREACH_END();
+
+	cairo_surface_destroy(surface);
+}
+
+static cairo_status_t php_cairo_raster_snapshot(cairo_pattern_t *pattern, void *data)
+{
+	return php_cairo_raster_notify(data, "snapshot", sizeof("snapshot")-1);
+}
+
+static cairo_status_t php_cairo_raster_copy(cairo_pattern_t *pattern, void *data, const cairo_pattern_t *other)
+{
+	php_cairo_raster_source *rs = data;
+	cairo_status_t status = php_cairo_raster_notify(rs, "copy", sizeof("copy")-1);
+
+	/* a failed copy is freed by cairo without finish(), so only a good one counts */
+	if (status == CAIRO_STATUS_SUCCESS) {
+		rs->refcount++;
+	}
+	return status;
+}
+
+static void php_cairo_raster_finish(cairo_pattern_t *pattern, void *data)
+{
+	php_cairo_raster_source *rs = data;
+
+	if (!EG(exception)) {
+		php_cairo_raster_notify(rs, "finish", sizeof("finish")-1);
+	}
+	if (--rs->refcount == 0) {
+		zend_hash_destroy(&rs->acquired);
+		efree(rs);
+	}
+}
+
 ZEND_BEGIN_ARG_INFO(CairoPatternRasterSource___construct_args, ZEND_SEND_BY_VAL)
-	ZEND_ARG_INFO(0, target)
+	ZEND_ARG_INFO(0, content)
 	ZEND_ARG_INFO(0, width)
 	ZEND_ARG_INFO(0, height)
 ZEND_END_ARG_INFO()
 
-/* {{{ proto void contruct(enum \Cairo\Content, int width, int height)
-	Returns new \Cairo\Pattern\RasterSource using supplied surface */
+/* {{{ proto void __construct(int content, int width, int height)
+	Creates a pattern whose pixels come from acquire(), called each time cairo
+	draws with it. content is a Cairo\Surface\Content value. */
 PHP_METHOD(CairoPatternRasterSource, __construct)
 {
 	cairo_pattern_object *pattern_object;
+	php_cairo_raster_source *rs;
+	cairo_status_t status;
 	zend_long width, height, content;
 
-	// TODO: fix parsing for enum when it exists
         ZEND_PARSE_PARAMETERS_START(3,3)
                 Z_PARAM_LONG(content)
                 Z_PARAM_LONG(width)
                 Z_PARAM_LONG(height)
         ZEND_PARSE_PARAMETERS_END();
 
-	pattern_object = Z_CAIRO_PATTERN_P(getThis());
-	if(!pattern_object) {
+	if (!php_eos_datastructures_check_value(ce_cairo_content, content)) {
+		return;
+	}
+	/* cairo takes int: a bigger zend_long would wrap round */
+	if (width < 0 || width > INT_MAX) {
+		zend_argument_value_error(2, "must be between 0 and %d", INT_MAX);
+		return;
+	}
+	if (height < 0 || height > INT_MAX) {
+		zend_argument_value_error(3, "must be between 0 and %d", INT_MAX);
 		return;
 	}
 
-	// TODO: create callbacks in C that feed to php methods as callbacks
-	// register them all, and do the create
-	// also figure out callback data - varargs?
-	php_cairo_throw_exception(cairo_pattern_status(pattern_object->pattern));
+	pattern_object = Z_CAIRO_PATTERN_P(getThis());
+	/* a second call would orphan the first pattern, still pointing at this object */
+	if (pattern_object->pattern) {
+		zend_throw_exception(ce_cairo_exception, "Cairo\\Pattern\\RasterSource is already constructed", 0);
+		return;
+	}
+
+	rs = emalloc(sizeof(php_cairo_raster_source));
+	rs->obj = Z_OBJ_P(getThis());
+	rs->refcount = 1;
+	zend_hash_init(&rs->acquired, 0, NULL, ZVAL_PTR_DTOR, 0);
+
+	pattern_object->pattern = cairo_pattern_create_raster_source(rs, content, (int) width, (int) height);
+	status = cairo_pattern_status(pattern_object->pattern);
+	if (status != CAIRO_STATUS_SUCCESS) {
+		/* an error pattern never calls finish(), so rs is still ours */
+		zend_hash_destroy(&rs->acquired);
+		efree(rs);
+		php_cairo_throw_exception(status);
+		return;
+	}
+
+	cairo_raster_source_pattern_set_acquire(pattern_object->pattern, php_cairo_raster_acquire, php_cairo_raster_release);
+	cairo_raster_source_pattern_set_snapshot(pattern_object->pattern, php_cairo_raster_snapshot);
+	cairo_raster_source_pattern_set_copy(pattern_object->pattern, php_cairo_raster_copy);
+	cairo_raster_source_pattern_set_finish(pattern_object->pattern, php_cairo_raster_finish);
 }
 /* }}} */
 
+/* acquire() is abstract: it has to return the surface to draw from */
 ZEND_BEGIN_ARG_INFO(CairoPatternRasterSource_acquire_args, ZEND_SEND_BY_VAL)
   ZEND_ARG_OBJ_INFO(0, target, Cairo\\Surface, 0)
-  ZEND_ARG_INFO(0, extents)
+  ZEND_ARG_OBJ_INFO(0, extents, Cairo\\Rectangle, 0)
 ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_INFO(CairoPatternRasterSource_release_args, ZEND_SEND_BY_VAL)
   ZEND_ARG_OBJ_INFO(0, surface, Cairo\\Surface, 0)
 ZEND_END_ARG_INFO()
 
+/* {{{ proto void release(\Cairo\Surface surface)
+	Called when cairo is done with a surface acquire() returned. Does nothing
+	unless overridden. */
+PHP_METHOD(CairoPatternRasterSource, release)
+{
+	zval *surface;
+
+	ZEND_PARSE_PARAMETERS_START(1,1)
+		Z_PARAM_OBJECT_OF_CLASS(surface, ce_cairo_surface)
+	ZEND_PARSE_PARAMETERS_END();
+}
+/* }}} */
+
 ZEND_BEGIN_ARG_INFO(CairoPatternRasterSource_snapshot_args, ZEND_SEND_BY_VAL)
 ZEND_END_ARG_INFO()
 
+/* {{{ proto void snapshot()
+	Called when cairo keeps a copy of the pattern that must not change from now
+	on (a recording surface does). Does nothing unless overridden. */
+PHP_METHOD(CairoPatternRasterSource, snapshot)
+{
+	ZEND_PARSE_PARAMETERS_NONE();
+}
+/* }}} */
+
 ZEND_BEGIN_ARG_INFO(CairoPatternRasterSource_copy_args, ZEND_SEND_BY_VAL)
-  ZEND_ARG_OBJ_INFO(0, pattern, Cairo\\Pattern, 0)
 ZEND_END_ARG_INFO()
+
+/* {{{ proto void copy()
+	Called when cairo copies the pattern. Does nothing unless overridden. */
+PHP_METHOD(CairoPatternRasterSource, copy)
+{
+	ZEND_PARSE_PARAMETERS_NONE();
+}
+/* }}} */
 
 ZEND_BEGIN_ARG_INFO(CairoPatternRasterSource_finish_args, ZEND_SEND_BY_VAL)
 ZEND_END_ARG_INFO()
+
+/* {{{ proto void finish()
+	Called when cairo drops a copy of the pattern. Not called for the pattern
+	itself, which goes with this object: use __destruct() for that. Does nothing
+	unless overridden. */
+PHP_METHOD(CairoPatternRasterSource, finish)
+{
+	ZEND_PARSE_PARAMETERS_NONE();
+}
+/* }}} */
 
 /* ----------------------------------------------------------------
     \Cairo\Pattern Object management
@@ -1185,16 +1380,27 @@ static void cairo_pattern_free_obj(zend_object *object)
 		return;
 	}
 
-        if (!Z_ISNULL(intern->surface) &&
-            !Z_ISUNDEF(intern->surface)) {
-            Z_TRY_DELREF_P(&intern->surface);
-            ZVAL_UNDEF(&intern->surface);
-        }
+	/* cairo may keep a raster source alive after this object, in a saved state
+	   or a recording: cut it loose so its callbacks stop calling into us */
+	if(intern->pattern && cairo_pattern_get_type(intern->pattern) == CAIRO_PATTERN_TYPE_RASTER_SOURCE) {
+		php_cairo_raster_source *rs = cairo_raster_source_pattern_get_callback_data(intern->pattern);
+		if (rs) {
+			rs->obj = NULL;
+			zend_hash_clean(&rs->acquired);
+		}
+	}
 
+	/* cairo first: the surface object below may free the pixel buffer
+	   this pattern still points at. */
 	if(intern->pattern){
 		cairo_pattern_destroy(intern->pattern);
 	}
 	intern->pattern = NULL;
+
+        /* zval_ptr_dtor, not Z_TRY_DELREF: lowering the count alone never frees the
+           object when we hold the last reference. It copes with UNDEF and NULL. */
+        zval_ptr_dtor(&intern->surface);
+        ZVAL_UNDEF(&intern->surface);
 
 	zend_object_std_dtor(&intern->std);
 }
@@ -1311,10 +1517,10 @@ const zend_function_entry cairo_pattern_mesh_methods[] = {
 const zend_function_entry cairo_pattern_raster_methods[] = {
 	PHP_ME(CairoPatternRasterSource, __construct, CairoPatternRasterSource___construct_args, ZEND_ACC_PUBLIC|ZEND_ACC_CTOR)
 	PHP_ABSTRACT_ME(CairoPatternRasterSource, acquire, CairoPatternRasterSource_acquire_args)
-	PHP_ABSTRACT_ME(CairoPatternRasterSource, release, CairoPatternRasterSource_release_args)
-	PHP_ABSTRACT_ME(CairoPatternRasterSource, snapshot, CairoPatternRasterSource_snapshot_args)
-	PHP_ABSTRACT_ME(CairoPatternRasterSource, copy, CairoPatternRasterSource_copy_args)
-	PHP_ABSTRACT_ME(CairoPatternRasterSource, finish, CairoPatternRasterSource_finish_args)
+	PHP_ME(CairoPatternRasterSource, release, CairoPatternRasterSource_release_args, ZEND_ACC_PUBLIC)
+	PHP_ME(CairoPatternRasterSource, snapshot, CairoPatternRasterSource_snapshot_args, ZEND_ACC_PUBLIC)
+	PHP_ME(CairoPatternRasterSource, copy, CairoPatternRasterSource_copy_args, ZEND_ACC_PUBLIC)
+	PHP_ME(CairoPatternRasterSource, finish, CairoPatternRasterSource_finish_args, ZEND_ACC_PUBLIC)
 	ZEND_FE_END
 };
 /* }}} */

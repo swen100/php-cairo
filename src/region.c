@@ -109,8 +109,9 @@ static zend_object* cairo_region_clone_obj(zend_object *old_object)
 	cairo_region_object *old_region = cairo_region_fetch_object(old_object);
 	zend_object *return_value = cairo_region_obj_ctor(old_object->ce, &new_region);
 
-        new_region->region = old_region->region;
-        cairo_region_reference(old_region->region);
+        /* a real copy: regions are mutable, so sharing one would let translate()
+           on the clone move the original too */
+        new_region->region = cairo_region_copy(old_region->region);
 
 	zend_objects_clone_members(&new_region->std, &old_region->std);
 
@@ -152,6 +153,11 @@ PHP_METHOD(CairoRegion, __construct)
         if( rectangles_zval == NULL ) {
                 region_object->region = cairo_region_create();
         } else if( Z_TYPE_P(rectangles_zval) == IS_OBJECT ) {
+                /* the class matters: anything else would be read as a rectangle it is not */
+                if (Z_OBJCE_P(rectangles_zval) != ce_cairo_rectangle) {
+                        zend_throw_exception(zend_ce_type_error, "Cairo\\Region::__construct(): Argument #1 ($rectangle) must be empty, object or array of type Cairo\\Rectangle.", 0);
+                        return;
+                }
                 rectangle = cairo_rectangle_object_get_rect(rectangles_zval);
                 region_object->region = cairo_region_create_rectangle(rectangle);
         } else if( Z_TYPE_P(rectangles_zval) == IS_ARRAY ) {
@@ -246,7 +252,7 @@ ZEND_END_ARG_INFO()
    Returns the nth rectangle in region or false if rectangle does not exist. */
 PHP_METHOD(CairoRegion, getRectangle)
 {
-        long rectId;
+        zend_long rectId;
 	cairo_region_object *region_object;
         cairo_rectangle_object *rectangle_object;
 
@@ -296,7 +302,7 @@ ZEND_END_ARG_INFO()
    Checks whether (x , y ) is contained in region. Returns TRUE if (x , y ) is contained in region , FALSE if it is not. */
 PHP_METHOD(CairoRegion, containsPoint)
 {
-        long x, y;
+        zend_long x, y;
 	cairo_region_object *region_object;
 
 	ZEND_PARSE_PARAMETERS_START(2,2)
@@ -403,6 +409,52 @@ PHP_METHOD(CairoRegion, translate)
 }
 /* }}} */
 
+/* The eight set operations differ only in the cairo function they call. */
+typedef cairo_status_t (*php_cairo_region_op)(cairo_region_t *, const cairo_region_t *);
+typedef cairo_status_t (*php_cairo_region_rect_op)(cairo_region_t *, const cairo_rectangle_int_t *);
+
+static void php_cairo_region_apply(INTERNAL_FUNCTION_PARAMETERS, php_cairo_region_op op)
+{
+	zval *other_region;
+	cairo_region_object *region_obj;
+
+	ZEND_PARSE_PARAMETERS_START(1,1)
+		Z_PARAM_OBJECT_OF_CLASS(other_region, ce_cairo_region)
+	ZEND_PARSE_PARAMETERS_END();
+
+	region_obj = cairo_region_object_get(getThis());
+	if (!region_obj) {
+		return;
+	}
+
+	object_init_ex(return_value, ce_cairo_status);
+	php_eos_datastructures_set_enum_value(return_value, op(region_obj->region, Z_CAIRO_REGION_P(other_region)->region));
+}
+
+static void php_cairo_region_apply_rectangle(INTERNAL_FUNCTION_PARAMETERS, php_cairo_region_rect_op op)
+{
+	zval *rectangle_zval;
+	cairo_rectangle_object *rectangle_object;
+	cairo_region_object *region_object;
+
+	ZEND_PARSE_PARAMETERS_START(1,1)
+		Z_PARAM_OBJECT_OF_CLASS(rectangle_zval, ce_cairo_rectangle)
+	ZEND_PARSE_PARAMETERS_END();
+
+	region_object = cairo_region_object_get(getThis());
+	if (!region_object) {
+		return;
+	}
+
+	rectangle_object = Z_CAIRO_RECTANGLE_P(rectangle_zval);
+	if (!rectangle_object) {
+		return;
+	}
+
+	object_init_ex(return_value, ce_cairo_status);
+	php_eos_datastructures_set_enum_value(return_value, op(region_object->region, rectangle_object->rect));
+}
+
 ZEND_BEGIN_ARG_INFO(CairoRegion_intersect_args, ZEND_SEND_BY_VAL)
 	ZEND_ARG_OBJ_INFO(0, region, Cairo\\Region, 0)
 ZEND_END_ARG_INFO()
@@ -411,22 +463,7 @@ ZEND_END_ARG_INFO()
    Computes the intersection with other_region and stores the result. */
 PHP_METHOD(CairoRegion, intersect)
 {
-        zval *other_region;
-	cairo_region_object *region_obj, *other_region_obj;
-
-	ZEND_PARSE_PARAMETERS_START(1,1)
-                Z_PARAM_OBJECT_OF_CLASS(other_region, ce_cairo_region)
-        ZEND_PARSE_PARAMETERS_END();
-
-        region_obj = cairo_region_object_get(getThis());
-	if (!region_obj) {
-            return;
-        }
-        
-        other_region_obj = Z_CAIRO_REGION_P(other_region);
-
-        object_init_ex(return_value, ce_cairo_status);
-        php_eos_datastructures_set_enum_value(return_value, cairo_region_intersect(region_obj->region, other_region_obj->region));
+	php_cairo_region_apply(INTERNAL_FUNCTION_PARAM_PASSTHRU, cairo_region_intersect);
 }
 /* }}} */
 
@@ -438,26 +475,7 @@ ZEND_END_ARG_INFO()
    Computes the intersection with rectangle and stores the result. */
 PHP_METHOD(CairoRegion, intersectRectangle)
 {
-        zval *rectangle_zval;
-        cairo_rectangle_object *rectangle_object;
-	cairo_region_object *region_object;
-
-	ZEND_PARSE_PARAMETERS_START(1,1)
-                Z_PARAM_OBJECT_OF_CLASS(rectangle_zval, ce_cairo_rectangle)
-        ZEND_PARSE_PARAMETERS_END();
-        
-        region_object = cairo_region_object_get(getThis());
-	if (!region_object) {
-            return;
-        }
-        
-        rectangle_object = Z_CAIRO_RECTANGLE_P(rectangle_zval);
-        if (!rectangle_object) {
-            return;
-        }
-        
-        object_init_ex(return_value, ce_cairo_status);
-        php_eos_datastructures_set_enum_value(return_value, cairo_region_intersect_rectangle(region_object->region, rectangle_object->rect));
+	php_cairo_region_apply_rectangle(INTERNAL_FUNCTION_PARAM_PASSTHRU, cairo_region_intersect_rectangle);
 }
 /* }}} */
 
@@ -469,22 +487,7 @@ ZEND_END_ARG_INFO()
    Subtracts other_region and stores the result. */
 PHP_METHOD(CairoRegion, subtract)
 {
-        zval *other_region;
-	cairo_region_object *region_obj, *other_region_obj;
-
-	ZEND_PARSE_PARAMETERS_START(1,1)
-                Z_PARAM_OBJECT_OF_CLASS(other_region, ce_cairo_region)
-        ZEND_PARSE_PARAMETERS_END();
-
-        region_obj = cairo_region_object_get(getThis());
-	if (!region_obj) {
-            return;
-        }
-        
-        other_region_obj = Z_CAIRO_REGION_P(other_region);
-
-        object_init_ex(return_value, ce_cairo_status);
-        php_eos_datastructures_set_enum_value(return_value, cairo_region_subtract(region_obj->region, other_region_obj->region));
+	php_cairo_region_apply(INTERNAL_FUNCTION_PARAM_PASSTHRU, cairo_region_subtract);
 }
 /* }}} */
 
@@ -496,26 +499,7 @@ ZEND_END_ARG_INFO()
    Subtracts rectangle from region and stores the result. */
 PHP_METHOD(CairoRegion, subtractRectangle)
 {
-        zval *rectangle_zval;
-        cairo_rectangle_object *rectangle_object;
-	cairo_region_object *region_object;
-
-	ZEND_PARSE_PARAMETERS_START(1,1)
-                Z_PARAM_OBJECT_OF_CLASS(rectangle_zval, ce_cairo_rectangle)
-        ZEND_PARSE_PARAMETERS_END();
-        
-        region_object = cairo_region_object_get(getThis());
-	if (!region_object) {
-            return;
-        }
-        
-        rectangle_object = Z_CAIRO_RECTANGLE_P(rectangle_zval);
-        if (!rectangle_object) {
-            return;
-        }
-        
-        object_init_ex(return_value, ce_cairo_status);
-        php_eos_datastructures_set_enum_value(return_value, cairo_region_subtract_rectangle(region_object->region, rectangle_object->rect));
+	php_cairo_region_apply_rectangle(INTERNAL_FUNCTION_PARAM_PASSTHRU, cairo_region_subtract_rectangle);
 }
 /* }}} */
 
@@ -527,22 +511,7 @@ ZEND_END_ARG_INFO()
    Computes the union with other_region and stores the result. */
 PHP_METHOD(CairoRegion, union)
 {
-        zval *other_region;
-	cairo_region_object *region_obj, *other_region_obj;
-
-	ZEND_PARSE_PARAMETERS_START(1,1)
-                Z_PARAM_OBJECT_OF_CLASS(other_region, ce_cairo_region)
-        ZEND_PARSE_PARAMETERS_END();
-
-        region_obj = cairo_region_object_get(getThis());
-	if (!region_obj) {
-            return;
-        }
-        
-        other_region_obj = Z_CAIRO_REGION_P(other_region);
-
-        object_init_ex(return_value, ce_cairo_status);
-        php_eos_datastructures_set_enum_value(return_value, cairo_region_union(region_obj->region, other_region_obj->region));
+	php_cairo_region_apply(INTERNAL_FUNCTION_PARAM_PASSTHRU, cairo_region_union);
 }
 /* }}} */
 
@@ -554,26 +523,7 @@ ZEND_END_ARG_INFO()
    Computes the union of region with rectangle and stores the result. */
 PHP_METHOD(CairoRegion, unionRectangle)
 {
-        zval *rectangle_zval;
-        cairo_rectangle_object *rectangle_object;
-	cairo_region_object *region_object;
-
-	ZEND_PARSE_PARAMETERS_START(1,1)
-                Z_PARAM_OBJECT_OF_CLASS(rectangle_zval, ce_cairo_rectangle)
-        ZEND_PARSE_PARAMETERS_END();
-        
-        region_object = cairo_region_object_get(getThis());
-	if (!region_object) {
-            return;
-        }
-        
-        rectangle_object = Z_CAIRO_RECTANGLE_P(rectangle_zval);
-        if (!rectangle_object) {
-            return;
-        }
-        
-        object_init_ex(return_value, ce_cairo_status);
-        php_eos_datastructures_set_enum_value(return_value, cairo_region_union_rectangle(region_object->region, rectangle_object->rect));
+	php_cairo_region_apply_rectangle(INTERNAL_FUNCTION_PARAM_PASSTHRU, cairo_region_union_rectangle);
 }
 /* }}} */
 
@@ -586,22 +536,7 @@ ZEND_END_ARG_INFO()
    That is, region will be set to contain all areas that are either in region or in other_region, but not in both. */
 PHP_METHOD(CairoRegion, xor)
 {
-        zval *other_region;
-	cairo_region_object *region_obj, *other_region_obj;
-
-	ZEND_PARSE_PARAMETERS_START(1,1)
-                Z_PARAM_OBJECT_OF_CLASS(other_region, ce_cairo_region)
-        ZEND_PARSE_PARAMETERS_END();
-
-        region_obj = cairo_region_object_get(getThis());
-	if (!region_obj) {
-            return;
-        }
-        
-        other_region_obj = Z_CAIRO_REGION_P(other_region);
-
-        object_init_ex(return_value, ce_cairo_status);
-        php_eos_datastructures_set_enum_value(return_value, cairo_region_xor(region_obj->region, other_region_obj->region));
+	php_cairo_region_apply(INTERNAL_FUNCTION_PARAM_PASSTHRU, cairo_region_xor);
 }
 /* }}} */
 
@@ -614,26 +549,7 @@ ZEND_END_ARG_INFO()
    That is, region will be set to contain all areas that are either in region or in rectangle, but not in both. */
 PHP_METHOD(CairoRegion, xorRectangle)
 {
-        zval *rectangle_zval;
-        cairo_rectangle_object *rectangle_object;
-	cairo_region_object *region_object;
-
-	ZEND_PARSE_PARAMETERS_START(1,1)
-                Z_PARAM_OBJECT_OF_CLASS(rectangle_zval, ce_cairo_rectangle)
-        ZEND_PARSE_PARAMETERS_END();
-        
-        region_object = cairo_region_object_get(getThis());
-	if (!region_object) {
-            return;
-        }
-        
-        rectangle_object = Z_CAIRO_RECTANGLE_P(rectangle_zval);
-        if (!rectangle_object) {
-            return;
-        }
-        
-        object_init_ex(return_value, ce_cairo_status);
-        php_eos_datastructures_set_enum_value(return_value, cairo_region_xor_rectangle(region_object->region, rectangle_object->rect));
+	php_cairo_region_apply_rectangle(INTERNAL_FUNCTION_PARAM_PASSTHRU, cairo_region_xor_rectangle);
 }
 /* }}} */
 

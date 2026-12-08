@@ -246,20 +246,8 @@ PHP_METHOD(CairoFontOptions, setAntialias)
 {
 	zend_long antialias = CAIRO_ANTIALIAS_DEFAULT;
 	cairo_font_options_object *font_options_object;
-	zval *antialias_enum;
 
-	if (zend_parse_parameters_ex(ZEND_PARSE_PARAMS_QUIET|ZEND_PARSE_PARAMS_THROW,
-		ZEND_NUM_ARGS(), "O", &antialias_enum, ce_cairo_antialias) == FAILURE) {
-		if (zend_parse_parameters(ZEND_NUM_ARGS(), "|l", &antialias) == FAILURE) {
-                        //no value given -> set to default
-		} else {
-			if(!php_eos_datastructures_check_value(ce_cairo_antialias, antialias)) {
-				return;
-			}
-		}
-	} else {
-		antialias = php_eos_datastructures_get_enum_value(antialias_enum);
-	}
+	CAIRO_PARSE_ENUM_ARG_OPTIONAL(ce_cairo_antialias, antialias);
         
         font_options_object = cairo_font_options_object_get(getThis());
 	if(!font_options_object) {
@@ -301,20 +289,8 @@ PHP_METHOD(CairoFontOptions, setSubpixelOrder)
 {
 	zend_long subpixel_order = CAIRO_SUBPIXEL_ORDER_DEFAULT;
 	cairo_font_options_object *font_options_object;
-	zval *subpixel_order_enum;
 
-	if (zend_parse_parameters_ex(ZEND_PARSE_PARAMS_QUIET|ZEND_PARSE_PARAMS_THROW,
-		ZEND_NUM_ARGS(), "O", &subpixel_order_enum, ce_cairo_subpixelorder) == FAILURE) {
-		if (zend_parse_parameters(ZEND_NUM_ARGS(), "|l", &subpixel_order) == FAILURE) {
-			//no value given -> set to default
-		} else {
-			if(!php_eos_datastructures_check_value(ce_cairo_subpixelorder, subpixel_order)) {
-				return;
-			}
-		}
-	} else {
-		subpixel_order = php_eos_datastructures_get_enum_value(subpixel_order_enum);
-	}
+	CAIRO_PARSE_ENUM_ARG_OPTIONAL(ce_cairo_subpixelorder, subpixel_order);
 	
         font_options_object = cairo_font_options_object_get(getThis());
 	if(!font_options_object) {
@@ -354,20 +330,8 @@ PHP_METHOD(CairoFontOptions, setHintStyle)
 {
 	zend_long hint_style = CAIRO_HINT_STYLE_DEFAULT;
 	cairo_font_options_object *font_options_object;
-	zval *hint_style_enum;
 
-	if (zend_parse_parameters_ex(ZEND_PARSE_PARAMS_QUIET|ZEND_PARSE_PARAMS_THROW,
-		ZEND_NUM_ARGS(), "O", &hint_style_enum, ce_cairo_hintstyle) == FAILURE) {
-		if (zend_parse_parameters(ZEND_NUM_ARGS(), "|l", &hint_style) == FAILURE) {
-			//no value given -> set to default
-		} else {
-			if(!php_eos_datastructures_check_value(ce_cairo_hintstyle, hint_style)) {
-				return;
-			}
-		}
-	} else {
-		hint_style = php_eos_datastructures_get_enum_value(hint_style_enum);
-	}
+	CAIRO_PARSE_ENUM_ARG_OPTIONAL(ce_cairo_hintstyle, hint_style);
 	
         font_options_object = cairo_font_options_object_get(getThis());
 	if(!font_options_object) {
@@ -407,20 +371,8 @@ PHP_METHOD(CairoFontOptions, setHintMetrics)
 {
         zend_long hint_metrics = CAIRO_HINT_METRICS_DEFAULT;
 	cairo_font_options_object *font_options_object;
-        zval *hint_metrics_enum;
 
-	if (zend_parse_parameters_ex(ZEND_PARSE_PARAMS_QUIET|ZEND_PARSE_PARAMS_THROW,
-		ZEND_NUM_ARGS(), "O", &hint_metrics_enum, ce_cairo_hintmetrics) == FAILURE) {
-		if (zend_parse_parameters(ZEND_NUM_ARGS(), "|l", &hint_metrics) == FAILURE) {
-			//no value given -> set to default
-		} else {
-			if(!php_eos_datastructures_check_value(ce_cairo_hintmetrics, hint_metrics)) {
-				return;
-			}
-		}
-	} else {
-		hint_metrics = php_eos_datastructures_get_enum_value(hint_metrics_enum);
-	}
+        CAIRO_PARSE_ENUM_ARG_OPTIONAL(ce_cairo_hintmetrics, hint_metrics);
 	
         font_options_object = cairo_font_options_object_get(getThis());
 	if(!font_options_object) {

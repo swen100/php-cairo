@@ -86,45 +86,29 @@ static void cairo_context_free_obj(zend_object *object)
         return;
     }
 
-    if (!Z_ISNULL(intern->surface) &&
-            !Z_ISUNDEF(intern->surface)) {
-        Z_TRY_DELREF_P(&intern->surface);
-        ZVAL_UNDEF(&intern->surface);
-    }
-    if (!Z_ISNULL(intern->matrix) &&
-            !Z_ISUNDEF(intern->matrix)) {
-        Z_TRY_DELREF_P(&intern->matrix);
-        ZVAL_UNDEF(&intern->matrix);
-    }
-    if (!Z_ISNULL(intern->pattern) &&
-            !Z_ISUNDEF(intern->pattern)) {
-        Z_TRY_DELREF_P(&intern->pattern);
-        ZVAL_UNDEF(&intern->pattern);
-    }
-    if (!Z_ISNULL(intern->font_face) &&
-            !Z_ISUNDEF(intern->font_face)) {
-        Z_TRY_DELREF_P(&intern->font_face);
-        ZVAL_UNDEF(&intern->font_face);
-    }
-    if (!Z_ISNULL(intern->font_matrix) &&
-            !Z_ISUNDEF(intern->font_matrix)) {
-        Z_TRY_DELREF_P(&intern->font_matrix);
-        ZVAL_UNDEF(&intern->font_matrix);
-    }
-    if (!Z_ISNULL(intern->font_options) &&
-            !Z_ISUNDEF(intern->font_options)) {
-        Z_TRY_DELREF_P(&intern->font_options);
-        ZVAL_UNDEF(&intern->font_options);
-    }
-    if (!Z_ISNULL(intern->scaled_font) &&
-            !Z_ISUNDEF(intern->scaled_font)) {
-        Z_TRY_DELREF_P(&intern->scaled_font);
-        ZVAL_UNDEF(&intern->scaled_font);
-    }
-
+    /* cairo first: the surface object below may free the pixel buffer
+       this context still draws into. */
     if (intern->context) {
         cairo_destroy(intern->context);
+        intern->context = NULL;
     }
+
+    /* zval_ptr_dtor, not Z_TRY_DELREF: lowering the count alone never frees the
+       object when we hold the last reference. It copes with UNDEF and NULL. */
+    zval_ptr_dtor(&intern->surface);
+    zval_ptr_dtor(&intern->matrix);
+    zval_ptr_dtor(&intern->pattern);
+    zval_ptr_dtor(&intern->font_face);
+    zval_ptr_dtor(&intern->font_matrix);
+    zval_ptr_dtor(&intern->font_options);
+    zval_ptr_dtor(&intern->scaled_font);
+    ZVAL_UNDEF(&intern->surface);
+    ZVAL_UNDEF(&intern->matrix);
+    ZVAL_UNDEF(&intern->pattern);
+    ZVAL_UNDEF(&intern->font_face);
+    ZVAL_UNDEF(&intern->font_matrix);
+    ZVAL_UNDEF(&intern->font_options);
+    ZVAL_UNDEF(&intern->scaled_font);
 
     zend_object_std_dtor(&intern->std);
 }
@@ -140,6 +124,7 @@ static zend_object* cairo_context_obj_ctor(zend_class_entry *ce, cairo_context_o
     ZVAL_UNDEF(&object->pattern);
     ZVAL_UNDEF(&object->font_face);
     ZVAL_UNDEF(&object->font_matrix);
+    ZVAL_UNDEF(&object->font_options);
     ZVAL_UNDEF(&object->scaled_font);
 
     zend_object_std_init(&object->std, ce);
@@ -309,6 +294,7 @@ PHP_METHOD(CairoContext, popGroup)
     cairo_pattern_t *pattern;
     cairo_context_object *context_object;
     cairo_pattern_object *pattern_object;
+    zend_class_entry *pattern_ce;
 
     ZEND_PARSE_PARAMETERS_NONE();
 
@@ -320,7 +306,12 @@ PHP_METHOD(CairoContext, popGroup)
     pattern = cairo_pop_group(context_object->context);
     php_cairo_throw_exception(cairo_status(context_object->context));
 
-    object_init_ex(return_value, php_cairo_get_pattern_ce(pattern));
+    pattern_ce = php_cairo_get_pattern_ce(pattern);
+    if (!pattern_ce) {
+        cairo_pattern_destroy(pattern);
+        return;
+    }
+    object_init_ex(return_value, pattern_ce);
     pattern_object = Z_CAIRO_PATTERN_P(return_value);
     pattern_object->pattern = pattern;
     cairo_pattern_reference(pattern_object->pattern);
@@ -353,6 +344,7 @@ PHP_METHOD(CairoContext, getGroupSurface)
     cairo_surface_t *surface;
     cairo_context_object *context_object;
     cairo_surface_object *surface_object;
+    zend_class_entry *surface_ce;
 
     ZEND_PARSE_PARAMETERS_NONE();
 
@@ -364,9 +356,13 @@ PHP_METHOD(CairoContext, getGroupSurface)
     surface = cairo_get_group_target(context_object->context);
     php_cairo_throw_exception(cairo_status(context_object->context));
 
-    object_init_ex(return_value, php_cairo_get_surface_ce(surface));
+    surface_ce = php_cairo_get_surface_ce(surface);
+    if (!surface_ce) {
+        return;
+    }
+    object_init_ex(return_value, surface_ce);
     surface_object = Z_CAIRO_SURFACE_P(return_value);
-    surface_object->surface = cairo_get_group_target(context_object->context);
+    surface_object->surface = surface;
     cairo_surface_reference(surface_object->surface);
 }
 /* }}} */
@@ -464,6 +460,9 @@ PHP_METHOD(CairoContext, setSurface)
     }
 
     surface_object = cairo_surface_object_get(surface_zval);
+    if (!surface_object) {
+        return;
+    }
 
     if (context_object->context == NULL) {
         context_object->context = cairo_create(surface_object->surface);
@@ -473,19 +472,10 @@ PHP_METHOD(CairoContext, setSurface)
     cairo_set_source_surface(context_object->context, surface_object->surface, x, y);
     php_cairo_throw_exception(cairo_status(context_object->context));
 
-    /* If there's already a pattern, then we deref and remove it because we just overwrote it */
-    if (!Z_ISNULL(context_object->pattern) &&
-        !Z_ISUNDEF(context_object->pattern)) {
-        Z_TRY_DELREF(context_object->pattern);
-        ZVAL_UNDEF(&context_object->pattern);
-    }
-
-    /* If there's already a surface, then we deref and remove it */
-    if (!Z_ISNULL(context_object->surface) &&
-        !Z_ISUNDEF(context_object->surface)) {
-        Z_TRY_DELREF(context_object->surface);
-        ZVAL_UNDEF(&context_object->surface);
-    }
+    /* the pattern we just overwrote, and the surface we are replacing */
+    zval_ptr_dtor(&context_object->pattern);
+    ZVAL_UNDEF(&context_object->pattern);
+    zval_ptr_dtor(&context_object->surface);
 
     /* we need to be able to get this zval out later, so ref and store */
     ZVAL_COPY(&context_object->surface, surface_zval);
@@ -500,6 +490,7 @@ PHP_METHOD(CairoContext, getSurface)
     cairo_surface_t *surface;
     cairo_context_object *context_object;
     cairo_surface_object *surface_object;
+    zend_class_entry *surface_ce;
 
     ZEND_PARSE_PARAMETERS_NONE();
 
@@ -526,7 +517,11 @@ PHP_METHOD(CairoContext, getSurface)
             surface = cairo_get_target(context_object->context);
             php_cairo_throw_exception(cairo_status(context_object->context));
 
-            object_init_ex(return_value, php_cairo_get_surface_ce(surface));
+            surface_ce = php_cairo_get_surface_ce(surface);
+            if (!surface_ce) {
+                return;
+            }
+            object_init_ex(return_value, surface_ce);
             surface_object = Z_CAIRO_SURFACE_P(return_value);
             surface_object->surface = surface;
             cairo_surface_reference(surface_object->surface);
@@ -561,12 +556,8 @@ PHP_METHOD(CairoContext, setPattern)
     cairo_set_source(context_object->context, pattern_object->pattern);
     php_cairo_throw_exception(cairo_status(context_object->context));
 
-    /* If there's already a pattern, then we deref and remove it */
-    if (!Z_ISNULL(context_object->pattern) &&
-        !Z_ISUNDEF(context_object->pattern)) {
-        Z_TRY_DELREF(context_object->pattern);
-        ZVAL_UNDEF(&context_object->pattern);
-    }
+    /* release the pattern we are replacing */
+    zval_ptr_dtor(&context_object->pattern);
 
     /* we need to be able to get this zval out later, so ref and store */
     ZVAL_COPY(&context_object->pattern, pattern_zval);
@@ -581,6 +572,7 @@ PHP_METHOD(CairoContext, getPattern)
     cairo_pattern_t *pattern;
     cairo_context_object *context_object;
     cairo_pattern_object *pattern_object;
+    zend_class_entry *pattern_ce;
 
     ZEND_PARSE_PARAMETERS_NONE();
 
@@ -607,7 +599,11 @@ PHP_METHOD(CairoContext, getPattern)
             pattern = cairo_get_source(context_object->context);
             php_cairo_throw_exception(cairo_status(context_object->context));
 
-            object_init_ex(return_value, php_cairo_get_pattern_ce(pattern));
+            pattern_ce = php_cairo_get_pattern_ce(pattern);
+            if (!pattern_ce) {
+                return;
+            }
+            object_init_ex(return_value, pattern_ce);
             pattern_object = Z_CAIRO_PATTERN_P(return_value);
             pattern_object->pattern = pattern;
             cairo_pattern_reference(pattern_object->pattern);
@@ -780,20 +776,8 @@ PHP_METHOD(CairoContext, setFillRule)
 {
     cairo_context_object *context_object;
     zend_long fillrule = 0;
-    zval *fillrule_enum;
 
-    if (zend_parse_parameters_ex(ZEND_PARSE_PARAMS_QUIET | ZEND_PARSE_PARAMS_THROW,
-            ZEND_NUM_ARGS(), "O", &fillrule_enum, ce_cairo_fillrule) == FAILURE) {
-        if (zend_parse_parameters_throw(ZEND_NUM_ARGS(), "l", &fillrule) == FAILURE) {
-            return;
-        } else {
-            if (!php_eos_datastructures_check_value(ce_cairo_fillrule, fillrule)) {
-                return;
-            }
-        }
-    } else {
-        fillrule = php_eos_datastructures_get_enum_value(fillrule_enum);
-    }
+    CAIRO_PARSE_ENUM_ARG(ce_cairo_fillrule, fillrule);
 
     context_object = cairo_context_object_get(getThis());
     if (!context_object) {
@@ -833,20 +817,8 @@ PHP_METHOD(CairoContext, setLineCap)
 {
     cairo_context_object *context_object;
     zend_long linecap = 0;
-    zval *linecap_enum;
 
-    if (zend_parse_parameters_ex(ZEND_PARSE_PARAMS_QUIET | ZEND_PARSE_PARAMS_THROW,
-            ZEND_NUM_ARGS(), "O", &linecap_enum, ce_cairo_linecap) == FAILURE) {
-        if (zend_parse_parameters_throw(ZEND_NUM_ARGS(), "l", &linecap) == FAILURE) {
-            return;
-        } else {
-            if (!php_eos_datastructures_check_value(ce_cairo_linecap, linecap)) {
-                return;
-            }
-        }
-    } else {
-        linecap = php_eos_datastructures_get_enum_value(linecap_enum);
-    }
+    CAIRO_PARSE_ENUM_ARG(ce_cairo_linecap, linecap);
 
     context_object = cairo_context_object_get(getThis());
     if (!context_object) {
@@ -886,20 +858,8 @@ PHP_METHOD(CairoContext, setLineJoin)
 {
     cairo_context_object *context_object;
     zend_long linejoin = 0;
-    zval *linejoin_enum;
 
-    if (zend_parse_parameters_ex(ZEND_PARSE_PARAMS_QUIET | ZEND_PARSE_PARAMS_THROW,
-            ZEND_NUM_ARGS(), "O", &linejoin_enum, ce_cairo_linejoin) == FAILURE) {
-        if (zend_parse_parameters_throw(ZEND_NUM_ARGS(), "l", &linejoin) == FAILURE) {
-            return;
-        } else {
-            if (!php_eos_datastructures_check_value(ce_cairo_linejoin, linejoin)) {
-                return;
-            }
-        }
-    } else {
-        linejoin = php_eos_datastructures_get_enum_value(linejoin_enum);
-    }
+    CAIRO_PARSE_ENUM_ARG(ce_cairo_linejoin, linejoin);
 
     context_object = cairo_context_object_get(getThis());
     if (!context_object) {
@@ -1024,20 +984,8 @@ PHP_METHOD(CairoContext, setOperator)
 {
     cairo_context_object *context_object;
     zend_long operator = 0;
-    zval *operator_enum;
 
-    if (zend_parse_parameters_ex(ZEND_PARSE_PARAMS_QUIET | ZEND_PARSE_PARAMS_THROW,
-            ZEND_NUM_ARGS(), "O", &operator_enum, ce_cairo_operator) == FAILURE) {
-        if (zend_parse_parameters_throw(ZEND_NUM_ARGS(), "l", &operator) == FAILURE) {
-            return;
-        } else {
-            if (!php_eos_datastructures_check_value(ce_cairo_operator, operator)) {
-                return;
-            }
-        }
-    } else {
-        operator = php_eos_datastructures_get_enum_value(operator_enum);
-    }
+    CAIRO_PARSE_ENUM_ARG(ce_cairo_operator, operator);
 
     context_object = cairo_context_object_get(getThis());
     if (!context_object) {
@@ -1695,12 +1643,8 @@ PHP_METHOD(CairoContext, setMatrix)
     cairo_set_matrix(context_object->context, matrix_object->matrix);
     php_cairo_throw_exception(cairo_status(context_object->context));
 
-    /* If there's already a matrix, then we deref and remove it */
-    if (!Z_ISNULL(context_object->matrix) &&
-        !Z_ISUNDEF(context_object->matrix)) {
-            Z_TRY_DELREF(context_object->matrix);
-            ZVAL_UNDEF(&context_object->matrix);
-    }
+    /* release the matrix we are replacing */
+    zval_ptr_dtor(&context_object->matrix);
 
     /* we need to be able to get this zval out later, so ref and store */
     ZVAL_COPY(&context_object->matrix, matrix_zval);
@@ -2513,7 +2457,7 @@ ZEND_END_ARG_INFO()
         Selects a family and style of font from a simplified description as a family name, slant and weight. */
 PHP_METHOD(CairoContext, selectFontFace)
 {
-    long slant, weight;
+    zend_long slant, weight;
     size_t family_len;
     char *family;
     cairo_context_object *context_object;
@@ -2533,13 +2477,18 @@ PHP_METHOD(CairoContext, selectFontFace)
 
     if (slant_is_null) {
         slant = CAIRO_FONT_SLANT_NORMAL;
+    } else if (!php_eos_datastructures_check_value(ce_cairo_fontslant, slant)) {
+        return;
     }
 
     if (weight_is_null) {
         weight = CAIRO_FONT_WEIGHT_NORMAL;
+    } else if (!php_eos_datastructures_check_value(ce_cairo_fontweight, weight)) {
+        return;
     }
 
     cairo_select_font_face(context_object->context, family, slant, weight);
+    php_cairo_throw_exception(cairo_status(context_object->context));
 }
 /* }}} */
 
@@ -2567,11 +2516,8 @@ PHP_METHOD(CairoContext, setFontSize)
     cairo_set_font_size(context_object->context, size);
 
     /* If there's a font matrix stored, we've just reset it */
-    if (!Z_ISNULL(context_object->font_matrix) &&
-        !Z_ISUNDEF(context_object->font_matrix)) {
-            Z_TRY_DELREF(context_object->font_matrix);
-            ZVAL_UNDEF(&context_object->font_matrix);
-    }
+    zval_ptr_dtor(&context_object->font_matrix);
+    ZVAL_UNDEF(&context_object->font_matrix);
 }
 /* }}} */
 
@@ -2600,12 +2546,8 @@ PHP_METHOD(CairoContext, setFontMatrix)
     cairo_set_font_matrix(context_object->context, matrix_object->matrix);
     php_cairo_throw_exception(cairo_status(context_object->context));
 
-    /* If there's already a matrix, then we deref and remove it */
-    if (!Z_ISNULL(context_object->font_matrix) &&
-        !Z_ISUNDEF(context_object->font_matrix)) {
-            Z_TRY_DELREF(context_object->font_matrix);
-            ZVAL_UNDEF(&context_object->font_matrix);
-    }
+    /* release the font matrix we are replacing */
+    zval_ptr_dtor(&context_object->font_matrix);
 
     /* we need to be able to get this zval out later, so ref and store */
     ZVAL_COPY(&context_object->font_matrix, matrix_zval);
@@ -2667,12 +2609,8 @@ PHP_METHOD(CairoContext, setFontOptions)
     cairo_set_font_options(context_object->context, font_options_object->font_options);
     php_cairo_throw_exception(cairo_status(context_object->context));
 
-    /* If there's already a font options, then we deref and remove it */
-    if (!Z_ISNULL(context_object->font_options) &&
-        !Z_ISUNDEF(context_object->font_options)) {
-            Z_TRY_DELREF(context_object->font_options);
-            ZVAL_UNDEF(&context_object->font_options);
-    }
+    /* release the font options we are replacing */
+    zval_ptr_dtor(&context_object->font_options);
 
     /* we need to be able to get this zval out later, so ref and store */
     ZVAL_COPY(&context_object->font_options, font_options_zval);
@@ -2740,12 +2678,8 @@ PHP_METHOD(CairoContext, setFontFace)
     cairo_set_font_face(context_object->context, font_face_object->font_face);
     php_cairo_throw_exception(cairo_status(context_object->context));
 
-    /* If there's already a font face, then we deref and remove it */
-    if (!Z_ISNULL(context_object->font_face) &&
-        !Z_ISUNDEF(context_object->font_face)) {
-            Z_TRY_DELREF(context_object->font_face);
-            ZVAL_UNDEF(&context_object->font_face);
-    }
+    /* release the font face we are replacing */
+    zval_ptr_dtor(&context_object->font_face);
 
     /* we need to be able to get this zval out later, so ref and store */
     ZVAL_COPY(&context_object->font_face, font_face_zval);
@@ -2809,27 +2743,15 @@ PHP_METHOD(CairoContext, setScaledFont)
     cairo_set_scaled_font(context_object->context, scaled_font_object->scaled_font);
     php_cairo_throw_exception(cairo_status(context_object->context));
 
-    /* If there's already a font face, font matrix, scaled font, and or font options stored, then we deref and remove them */
-    if (!Z_ISNULL(context_object->font_face) &&
-        !Z_ISUNDEF(context_object->font_face)) {
-            Z_TRY_DELREF(context_object->font_face);
-            ZVAL_UNDEF(&context_object->font_face);
-    }
-    if (!Z_ISNULL(context_object->font_matrix) &&
-        !Z_ISUNDEF(context_object->font_matrix)) {
-            Z_TRY_DELREF(context_object->font_matrix);
-            ZVAL_UNDEF(&context_object->font_matrix);
-    }
-    if (!Z_ISNULL(context_object->font_options) &&
-        !Z_ISUNDEF(context_object->font_options)) {
-            Z_TRY_DELREF(context_object->font_options);
-            ZVAL_UNDEF(&context_object->font_options);
-    }
-    if (!Z_ISNULL(context_object->scaled_font) &&
-        !Z_ISUNDEF(context_object->scaled_font)) {
-            Z_TRY_DELREF(context_object->scaled_font);
-            ZVAL_UNDEF(&context_object->scaled_font);
-    }
+    /* release the font face, font matrix, font options and scaled font we are replacing */
+    zval_ptr_dtor(&context_object->font_face);
+    zval_ptr_dtor(&context_object->font_matrix);
+    zval_ptr_dtor(&context_object->font_options);
+    zval_ptr_dtor(&context_object->scaled_font);
+    ZVAL_UNDEF(&context_object->font_face);
+    ZVAL_UNDEF(&context_object->font_matrix);
+    ZVAL_UNDEF(&context_object->font_options);
+    ZVAL_UNDEF(&context_object->scaled_font);
 
     /* if the scaled font has a font_face, matrix, or option zvals stored, move them to context as well and ref again */
     if (!Z_ISNULL(scaled_font_object->font_face) &&

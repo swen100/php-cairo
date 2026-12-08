@@ -30,7 +30,7 @@ try {
     echo $e->getMessage(), PHP_EOL;
 }
 
-/* invalid arg */
+/* link to a page in another file, valid since cairo 1.18 */
 try {
     var_dump( $surface->addOutline($target, "filename", "file='document.pdf' page=16 pos=[25 40]", $flag) );
 } catch (Cairo\Exception $e) {
@@ -100,7 +100,7 @@ object(Cairo\Surface\Pdf)#%d (0) {
 int(1)
 int(2)
 Cairo\Surface\Pdf::addOutline(): Argument #4 ($outline_flag) is not a valid Cairo\Surface\Pdf\OutlineFlags constant.
-invalid tag name, attributes, or nesting
+int(3)
 Cairo\Surface\Pdf::addOutline() expects exactly 4 arguments, 0 given
 Cairo\Surface\Pdf::addOutline() expects exactly 4 arguments, 1 given
 Cairo\Surface\Pdf::addOutline() expects exactly 4 arguments, 2 given

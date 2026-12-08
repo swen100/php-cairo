@@ -17,11 +17,10 @@ php run-tests.php -q tests
 * **Do not add `-d extension=...`.** The tests load what they need through
   `--EXTENSIONS--`; loading it a second time produces a "Module already loaded"
   warning that makes *every* test fail.
-* Current state: **287/309 PASS, 17 FAIL, 5 SKIP**. All 17 are old and none is a
-  fault of the extension: expectations written against cairo 1.14 (`LAST_STATUS`,
-  `getVersions()`, `getDocumentUnit()`, `addOutline()`) and tests written on Linux
-  (`classlist.phpt`, `CairoWin32FontFace`, `ScaledFont::getType()`). Do not chase
-  them. The only regression measure is whether the number grows.
+* Current state: **312/320 PASS, 2 FAIL, 6 SKIP**. The 2 failures were written on
+  Linux (`classlist.phpt`, `CairoWin32FontFace/__construct.phpt`); do not chase
+  them. Expectations follow cairo 1.18 (`LAST_STATUS` 45, PDF 1.4-1.7, SVG default
+  unit `USER`). The only regression measure is whether the number grows.
 * A new test needs the `--EXTENSIONS--` block with `eos_datastructures` and
   `include __DIR__ . '/../skipif.inc';` in `--SKIPIF--`, with as many `../` as the
   folder depth needs.
@@ -49,7 +48,10 @@ Each of these has cost real debugging time here.
   PHP stream layer.
 * **Free cairo first, the buffer second.** `cairo_surface_finish()` can still touch
   an image surface's pixel buffer, so the free handler finishes and destroys the
-  surface before `efree()`ing `intern->buffer`.
+  surface before `efree()`ing `intern->buffer`. It finishes only when the object
+  owns a buffer or a stream: wrappers (`getGroupSurface()`, the target
+  `RasterSource::acquire()` receives) just hold a reference, and finishing would
+  break the surface for cairo mid-draw.
 * **`Pattern::getMatrix()` asks cairo every time.** It used to cache the caller's
   own Matrix object, which went stale as soon as the caller changed it and leaked
   on top. Do not reintroduce a cache; `getMatrix() === $yourMatrix` is false by
