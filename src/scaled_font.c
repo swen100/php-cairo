@@ -229,7 +229,7 @@ ZEND_END_ARG_INFO()
 PHP_METHOD(CairoScaledFont, getTextExtents)
 {
 	cairo_scaled_font_object *scaled_font_object;
-	char *text, *cairo_text;
+	char *text;
 	size_t text_len;
 	cairo_text_extents_t extents;
         
@@ -242,9 +242,7 @@ PHP_METHOD(CairoScaledFont, getTextExtents)
             return;
         }
         
-        cairo_text = estrdup(text);
-	cairo_scaled_font_text_extents(scaled_font_object->scaled_font, cairo_text, &extents);
-	efree(cairo_text);
+	cairo_scaled_font_text_extents(scaled_font_object->scaled_font, text, &extents);
 
 	array_init(return_value);
 	add_assoc_double(return_value, "x_bearing", extents.x_bearing);

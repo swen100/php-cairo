@@ -259,7 +259,8 @@ PHP_METHOD(CairoRegion, getRectangle)
             return;
         }
         
-        if (rectId > cairo_region_num_rectangles(region_object->region) ) {
+        /* rectId counts from 1; cairo_region_get_rectangle() does not check the index itself */
+        if (rectId < 1 || rectId > cairo_region_num_rectangles(region_object->region) ) {
             RETURN_FALSE;
         }
         

@@ -47,9 +47,7 @@ PHP_METHOD(CairoPsSurface, __construct)
 {
 	zval *stream_zval = NULL;
 	stream_closure *closure;
-	php_stream *stream = NULL;
 	double width, height;
-	zend_bool owned_stream = 0;
 	cairo_surface_object *surface_object;
 
         ZEND_PARSE_PARAMETERS_START(3,3)
@@ -69,20 +67,16 @@ PHP_METHOD(CairoPsSurface, __construct)
 		surface_object->surface = cairo_ps_surface_create(NULL, width, height);
 	/* Otherwise it can be a filename or a PHP stream */
 	} else {
-		if(Z_TYPE_P(stream_zval) == IS_STRING) {
-			stream = php_stream_open_wrapper(Z_STRVAL_P(stream_zval), "w+b", REPORT_ERRORS, NULL);
-			owned_stream = 1;
-		} else if(Z_TYPE_P(stream_zval) == IS_RESOURCE) {
-			php_stream_from_zval(stream, stream_zval);
-		} else {
+		if(Z_TYPE_P(stream_zval) != IS_STRING && Z_TYPE_P(stream_zval) != IS_RESOURCE) {
 			zend_throw_exception(zend_ce_type_error, "Cairo\\Surface\\Ps::__construct() expects parameter 1 to be null, a string, or a stream resource", 0);
 			return;
 		}
 
-		/* Pack stream into struct */
-		closure = ecalloc(1, sizeof(stream_closure));
-		closure->stream = stream;
-		closure->owned_stream = owned_stream;
+		closure = php_cairo_stream_closure(stream_zval, "w+b",
+			"Cairo\\Surface\\Ps::__construct() expects parameter 1 to be null, a (not empty) string, or an open stream resource");
+		if (!closure) {
+			return;
+		}
 
 		surface_object->closure = closure;
 		surface_object->surface = cairo_ps_surface_create_for_stream(php_cairo_write_func, (void *)closure, width, height);
@@ -229,7 +223,7 @@ ZEND_END_ARG_INFO()
 PHP_METHOD(CairoPsSurface, dscComment)
 {
 	cairo_surface_object *surface_object;
-	char *comment, *cairo_comment;
+	char *comment;
 	size_t comment_len;
 
         ZEND_PARSE_PARAMETERS_START(1,1)
@@ -241,9 +235,7 @@ PHP_METHOD(CairoPsSurface, dscComment)
             return;
         }
 
-	cairo_comment = estrdup(comment);
-	cairo_ps_surface_dsc_comment(surface_object->surface, cairo_comment);
-	efree(cairo_comment);
+	cairo_ps_surface_dsc_comment(surface_object->surface, comment);
 
 	php_cairo_throw_exception(cairo_surface_status(surface_object->surface));
 }

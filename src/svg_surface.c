@@ -48,9 +48,7 @@ PHP_METHOD(CairoSvgSurface, __construct)
 {
 	zval *stream_zval = NULL;
 	stream_closure *closure;
-	php_stream *stream = NULL;
 	double width, height;
-	zend_bool owned_stream = 0;
 	cairo_surface_object *surface_object;
 
         ZEND_PARSE_PARAMETERS_START(3,3)
@@ -69,21 +67,17 @@ PHP_METHOD(CairoSvgSurface, __construct)
 		surface_object->surface = cairo_svg_surface_create(NULL, width, height);
 	/* Otherwise it can be a filename or a PHP stream */
 	} else {
-		if(Z_TYPE_P(stream_zval) == IS_STRING) {
-			stream = php_stream_open_wrapper(Z_STRVAL_P(stream_zval), "w+b", REPORT_ERRORS, NULL);
-			owned_stream = 1;
-		} else if(Z_TYPE_P(stream_zval) == IS_RESOURCE) {
-			php_stream_from_zval(stream, stream_zval);	
-		} else {
+		if(Z_TYPE_P(stream_zval) != IS_STRING && Z_TYPE_P(stream_zval) != IS_RESOURCE) {
 			zend_throw_exception(ce_cairo_exception, "Cairo\\Surface\\Svg::__construct() expects parameter 1 to be null, a string, or a stream resource", 0);
 			return;
 		}
 
-		/* Pack stream into struct */
-		closure = ecalloc(1, sizeof(stream_closure));
-		closure->stream = stream;
-		closure->owned_stream = owned_stream;
-                
+		closure = php_cairo_stream_closure(stream_zval, "w+b",
+			"Cairo\\Surface\\Svg::__construct() expects parameter 1 to be null, a (not empty) string, or an open stream resource");
+		if (!closure) {
+			return;
+		}
+
 		surface_object->closure = closure;
 		surface_object->surface = cairo_svg_surface_create_for_stream(php_cairo_write_func, (void *)closure, width, height);
 	}

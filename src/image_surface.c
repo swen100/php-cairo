@@ -75,7 +75,8 @@ PHP_METHOD(CairoImageSurface, createForData)
 	/* NOTE: we have to keep the data buffer around, so we put it in the cairo_surface_object */
 	char *data;
 	size_t data_len;
-	zend_long format, width, height, stride = -1;
+	zend_long format, width, height, stride;
+	size_t buffer_len;
 	cairo_surface_object *surface_object;
 
         ZEND_PARSE_PARAMETERS_START(4,4)
@@ -95,11 +96,6 @@ PHP_METHOD(CairoImageSurface, createForData)
 		return;
 	}
 	
-	if (stride >= INT_MAX || stride < -1) {
-		zend_error(E_WARNING, "Invalid stride for Cairo\\Surface\\Image::createForData().");
-		return;
-	}
-
 	/* Figure out our stride */
 	/* This is the way the stride SHOULD be done */
 	stride = cairo_format_stride_for_width (format, width);
@@ -118,15 +114,13 @@ PHP_METHOD(CairoImageSurface, createForData)
         }
         
 	/* allocate our internal surface object buffer - has to be left lying around until we destroy the image */
-	surface_object->buffer = safe_emalloc(stride * height, sizeof(char), 0);
-        
-	if(surface_object->buffer == NULL) {
-		zend_throw_exception(ce_cairo_exception, "Cairo\\Surface\\Image::createForData(): Could not allocate memory for buffer", 0);
-		return;
-	}
+	/* zeroed: everything past data_len is handed back out by getData(), it must not be old heap content */
+	buffer_len = (size_t) stride * (size_t) height;
+	surface_object->buffer = safe_emalloc(stride, height, 0);
+	memset(surface_object->buffer, 0, buffer_len);
 
-	/* copy our data into the buffer */
-	surface_object->buffer = memcpy(surface_object->buffer, data, data_len);
+	/* copy our data into the buffer - never more than the buffer holds */
+	memcpy(surface_object->buffer, data, MIN(data_len, buffer_len));
 	
         /* create our surface and check for errors */
 	surface_object->surface = cairo_image_surface_create_for_data((unsigned char*)surface_object->buffer, format, width, height, stride);
@@ -270,8 +264,6 @@ PHP_METHOD(CairoImageSurface, createFromPng)
 	cairo_surface_object *surface_object;
 	zval *stream_zval = NULL;
 	stream_closure *closure;
-	zend_bool owned_stream = 0;
-	php_stream *stream = NULL;
 
         ZEND_PARSE_PARAMETERS_START(1,1)
                 Z_PARAM_ZVAL(stream_zval)
@@ -280,26 +272,14 @@ PHP_METHOD(CairoImageSurface, createFromPng)
 	object_init_ex(return_value, ce_cairo_imagesurface);
 	surface_object = Z_CAIRO_SURFACE_P(return_value);
 
-	if(Z_TYPE_P(stream_zval) == IS_STRING) {
-            surface_object->surface = cairo_image_surface_create_from_png( Z_STRVAL_P(stream_zval) );
-	} else if(Z_TYPE_P(stream_zval) == IS_RESOURCE)  {
-            php_stream_from_zval(stream, stream_zval);
-
-            if(!stream) {
+	/* always through the PHP stream layer, so open_basedir and the stream wrappers apply */
+	closure = php_cairo_stream_closure(stream_zval, "rb", "Cairo\\Surface\\Image::createFromPng() expects parameter 1 to be a string or a stream resource");
+	if (!closure) {
 		return;
-            }
-
-            // Pack stream into struct
-            closure = ecalloc(1, sizeof(stream_closure));
-            closure->stream = stream;
-            closure->owned_stream = owned_stream;
-
-            surface_object->closure = closure;
-            surface_object->surface = cairo_image_surface_create_from_png_stream((cairo_read_func_t) php_cairo_read_func, (void *)closure);
-        } else {
-            zend_throw_exception(ce_cairo_exception, "Cairo\\Surface\\Image::createFromPng() expects parameter 1 to be a string or a stream resource", 0);
-            return;
 	}
+
+	surface_object->closure = closure;
+	surface_object->surface = cairo_image_surface_create_from_png_stream((cairo_read_func_t) php_cairo_read_func, (void *)closure);
 
 	php_cairo_throw_exception(cairo_surface_status(surface_object->surface));
 }
@@ -319,8 +299,6 @@ PHP_METHOD(CairoImageSurface, createFromJpeg)
 	cairo_surface_object *surface_object;
 	zval *stream_zval = NULL;
 	stream_closure *closure;
-	zend_bool owned_stream = 0;
-	php_stream *stream = NULL;
 
         ZEND_PARSE_PARAMETERS_START(1,1)
                 Z_PARAM_ZVAL(stream_zval)
@@ -329,14 +307,14 @@ PHP_METHOD(CairoImageSurface, createFromJpeg)
 	object_init_ex(return_value, ce_cairo_imagesurface);
 	surface_object = Z_CAIRO_SURFACE_P(return_value);
 
-	if(Z_TYPE_P(stream_zval) == IS_STRING) {
-            surface_object->surface = cairo_image_surface_create_from_jpeg( Z_STRVAL_P(stream_zval) );
-	} else if(Z_TYPE_P(stream_zval) == IS_RESOURCE)  {
-            php_stream_from_zval(stream, stream_zval);
+	/* always through the PHP stream layer, so open_basedir and the stream wrappers apply */
+	closure = php_cairo_stream_closure(stream_zval, "rb", "CairoImageSurface::createFromJpeg() expects parameter 1 to be a string or a stream resource");
+	if (!closure) {
+		return;
+	}
 
-            if(!stream) {
-                return;
-            }
+	surface_object->closure = closure;
+	surface_object->surface = cairo_image_surface_create_from_jpeg_stream((cairo_read_func_t) php_cairo_read_func, (void *)closure);
 
             // Pack stream into struct
             closure = ecalloc(1, sizeof(stream_closure));

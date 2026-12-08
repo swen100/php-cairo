@@ -120,7 +120,8 @@ cairo_font_options_t *cairo_font_options_object_get_font_options(zval *zv);
 
 /* Surface */
 typedef struct _stream_closure {
-    php_stream *stream;
+    php_stream *stream;        /* only valid when owned_stream is set */
+    zval stream_zval;          /* the caller's resource, held so it cannot vanish under us */
     zend_bool owned_stream;
 } stream_closure;
 
@@ -128,7 +129,7 @@ typedef struct _cairo_surface_object {
 	cairo_surface_t *surface;
         char * buffer;
 	stream_closure *closure;
-	zval *parent_zval;
+	zval parent_zval;
 	zend_object std;
 } cairo_surface_object;
 extern cairo_surface_object *cairo_surface_fetch_object(zend_object *object);
@@ -137,6 +138,8 @@ extern zend_object* cairo_surface_create_object(zend_class_entry *ce);
 extern cairo_surface_object *cairo_surface_object_get(zval *zv);
 extern cairo_status_t php_cairo_write_func(void *closure, const unsigned char *data, unsigned int length);
 extern cairo_status_t php_cairo_read_func(void *closure, const unsigned char *data, unsigned int length);
+extern stream_closure *php_cairo_stream_closure(zval *stream_zval, const char *mode, const char *type_error);
+extern void php_cairo_stream_closure_free(stream_closure *closure);
 
 /* Font + FontFace */
 typedef struct _cairo_font_face_object {

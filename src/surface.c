@@ -175,12 +175,10 @@ PHP_METHOD(CairoSurface, createForRectangle)
         }
 	new_surface = cairo_surface_create_for_rectangle(surface_object->surface, x, y, width, height);
 
-        surface_zval = getThis();
-	Z_ADDREF_P(surface_zval);
-
 	object_init_ex(return_value, ce_cairo_subsurface);
         new_surface_object = Z_CAIRO_SURFACE_P(return_value);
-	new_surface_object->parent_zval = surface_zval;
+	/* hold the parent object itself - getThis() is a slot in the VM stack and is reused after we return */
+	ZVAL_COPY(&new_surface_object->parent_zval, ZEND_THIS);
 	new_surface_object->surface = new_surface;
 }
 /* }}} */
@@ -645,8 +643,6 @@ PHP_METHOD(CairoSurface, writeToPng)
 	cairo_surface_object *surface_object;
 	zval *stream_zval = NULL;
 	stream_closure *closure;
-	php_stream *stream = NULL;
-	zend_bool owned_stream = 0;
 	cairo_status_t status;
 
         ZEND_PARSE_PARAMETERS_START(1,1)
@@ -658,26 +654,14 @@ PHP_METHOD(CairoSurface, writeToPng)
             return;
         }
 
-	if(Z_TYPE_P(stream_zval) == IS_STRING && Z_STRLEN_P(stream_zval) > 0) {
-		stream = php_stream_open_wrapper(Z_STRVAL_P(stream_zval), "w+b", REPORT_ERRORS, NULL);
-		owned_stream = 1;
-	} else if(Z_TYPE_P(stream_zval) == IS_RESOURCE)  {
-		php_stream_from_zval(stream, stream_zval);	
-	} else {
-                zend_throw_exception(ce_cairo_exception, "Cairo\\Surface::writeToPng() expects parameter 1 to be a (not empty) string or a stream resource", 0);
+	closure = php_cairo_stream_closure(stream_zval, "w+b",
+		"Cairo\\Surface::writeToPng() expects parameter 1 to be a (not empty) string or a stream resource");
+	if (!closure) {
 		return;
 	}
 
-	/* Pack stream into struct */
-	closure = ecalloc(1, sizeof(stream_closure));
-	closure->stream = stream;
-	closure->owned_stream = owned_stream;
-
 	status = cairo_surface_write_to_png_stream(surface_object->surface, php_cairo_write_func, (void *)closure);
-	if (owned_stream) {
-            php_stream_close(stream);
-	}
-	efree(closure);
+	php_cairo_stream_closure_free(closure);
         
         php_cairo_throw_exception(status);
 }
@@ -700,8 +684,6 @@ PHP_METHOD(CairoSurface, writeToJpeg)
 	cairo_surface_object *surface_object;
 	zval *stream_zval = NULL;
 	stream_closure *closure;
-	php_stream *stream = NULL;
-	zend_bool owned_stream = 0;
 	cairo_status_t status;
         double quality = 90;
 
@@ -716,26 +698,14 @@ PHP_METHOD(CairoSurface, writeToJpeg)
             return;
         }
 
-	if(Z_TYPE_P(stream_zval) == IS_STRING && Z_STRLEN_P(stream_zval) > 0) {
-                stream = php_stream_open_wrapper(Z_STRVAL_P(stream_zval), "w+b", REPORT_ERRORS, NULL);
-                owned_stream = 1;
-	} else if(Z_TYPE_P(stream_zval) == IS_RESOURCE)  {
-                php_stream_from_zval(stream, stream_zval);	
-	} else {
-                zend_throw_exception(ce_cairo_exception, "Cairo\\Surface::writeToJpeg() expects parameter 1 to be a (not empty) string or a stream resource", 0);
-                return;
+	closure = php_cairo_stream_closure(stream_zval, "w+b",
+		"Cairo\\Surface::writeToJpeg() expects parameter 1 to be a (not empty) string or a stream resource");
+	if (!closure) {
+		return;
 	}
-
-	/* Pack stream into struct */
-	closure = ecalloc(1, sizeof(stream_closure));
-	closure->stream = stream;
-	closure->owned_stream = owned_stream;
 
 	status = cairo_image_surface_write_to_jpeg_stream(surface_object->surface, php_cairo_write_func, (void *)closure, quality);
-	if (owned_stream) {
-            php_stream_close(stream);
-	}
-	efree(closure);
+	php_cairo_stream_closure_free(closure);
         
         php_cairo_throw_exception(status);
 }
@@ -756,31 +726,25 @@ static void cairo_surface_free_obj(zend_object *object)
             return;
     }
 
-    /* buffer for the create_from_data image stuff */
-    if (intern->buffer) {
-            efree(intern->buffer);
-            intern->buffer = NULL;
-    }
-
+    /* cairo first: finish() can still touch the pixel buffer below */
     if (intern->surface) {
             cairo_surface_finish(intern->surface);
             cairo_surface_destroy(intern->surface);
             intern->surface = NULL;
     }
 
-    /* closure free up time */
-    if (intern->closure) {
-            if (intern->closure->owned_stream == 1) {
-                php_stream_close(intern->closure->stream);
-            }
-            efree(intern->closure);
-            intern->closure = NULL;
+    /* buffer for the create_from_data image stuff */
+    if (intern->buffer) {
+            efree(intern->buffer);
+            intern->buffer = NULL;
     }
 
-    if (intern->parent_zval) {
-            Z_DELREF_P(intern->parent_zval);
-            intern->parent_zval = NULL;
-    }
+    /* closure free up time */
+    php_cairo_stream_closure_free(intern->closure);
+    intern->closure = NULL;
+
+    zval_ptr_dtor(&intern->parent_zval);
+    ZVAL_UNDEF(&intern->parent_zval);
 
     zend_object_std_dtor(&intern->std);
 }
@@ -820,14 +784,81 @@ zend_object* cairo_surface_create_object(zend_class_entry *ce)
 ------------------------------------------------------------------*/
 
 /* Helper methods for stream surface read/writes */
+/* {{{ Opens a filename or takes an already open PHP stream resource and packs it into a
+       closure. The resource is held in the closure, so a later fclose() by the caller
+       cannot pull the stream out from under cairo. Returns NULL (and throws) on error;
+       pass type_error = NULL when the caller has already checked the type itself. */
+stream_closure *php_cairo_stream_closure(zval *stream_zval, const char *mode, const char *type_error)
+{
+	stream_closure *closure;
+
+	if (Z_TYPE_P(stream_zval) == IS_STRING && Z_STRLEN_P(stream_zval) > 0) {
+		php_stream *stream = php_stream_open_wrapper(Z_STRVAL_P(stream_zval), mode, REPORT_ERRORS, NULL);
+
+		if (!stream) {
+			zend_throw_exception_ex(ce_cairo_exception, 0, "Could not open '%s'", Z_STRVAL_P(stream_zval));
+			return NULL;
+		}
+		closure = ecalloc(1, sizeof(stream_closure));
+		closure->stream = stream;
+		closure->owned_stream = 1;
+		return closure;
+	}
+
+	if (Z_TYPE_P(stream_zval) == IS_RESOURCE && Z_RES_P(stream_zval)->type >= 0 && Z_RES_P(stream_zval)->ptr) {
+		closure = ecalloc(1, sizeof(stream_closure));
+		ZVAL_COPY(&closure->stream_zval, stream_zval);
+		return closure;
+	}
+
+	if (type_error) {
+		zend_throw_exception(ce_cairo_exception, (char *)type_error, 0);
+	}
+	return NULL;
+}
+/* }}} */
+
+/* {{{ */
+void php_cairo_stream_closure_free(stream_closure *closure)
+{
+	if (!closure) {
+		return;
+	}
+	if (closure->owned_stream) {
+		php_stream_close(closure->stream);
+	} else {
+		zval_ptr_dtor(&closure->stream_zval);
+	}
+	efree(closure);
+}
+/* }}} */
+
+/* {{{ The stream behind a closure, or NULL when the caller has closed it meanwhile. */
+static php_stream *php_cairo_closure_stream(stream_closure *closure)
+{
+	zend_resource *res;
+
+	if (closure->owned_stream) {
+		return closure->stream;
+	}
+	if (Z_ISUNDEF(closure->stream_zval)) {
+		return NULL;
+	}
+	res = Z_RES_P(&closure->stream_zval);
+	/* fclose() closes the stream even while we still hold the resource: type is -1 then */
+	return (res->type < 0) ? NULL : (php_stream *) res->ptr;
+}
+/* }}} */
+
 cairo_status_t php_cairo_write_func(void *closure, const unsigned char *data, unsigned int length)
 {
 	size_t written;
-	stream_closure *cast_closure;
+	php_stream *stream = php_cairo_closure_stream((stream_closure *)closure);
 
-	cast_closure = (stream_closure *)closure;
-
-	written = php_stream_write(cast_closure->stream, data, length);
+	if (!stream) {
+		return CAIRO_STATUS_WRITE_ERROR;
+	}
+	written = php_stream_write(stream, data, length);
 	if (written == length) {
             return CAIRO_STATUS_SUCCESS;
 	} else {
@@ -838,11 +869,12 @@ cairo_status_t php_cairo_write_func(void *closure, const unsigned char *data, un
 cairo_status_t php_cairo_read_func(void *closure, const unsigned char *data, unsigned int length)
 {
 	unsigned int read;
-	stream_closure *cast_closure;
+	php_stream *stream = php_cairo_closure_stream((stream_closure *)closure);
 
-	cast_closure = (stream_closure *)closure;
-
-	read = php_stream_read(cast_closure->stream, (char *)data, length);
+	if (!stream) {
+		return CAIRO_STATUS_READ_ERROR;
+	}
+	read = php_stream_read(stream, (char *)data, length);
 	if (read == length) {
 		return CAIRO_STATUS_SUCCESS;
 	} else {

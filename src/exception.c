@@ -34,16 +34,12 @@ zend_class_entry *ce_cairo_status;
 
 void php_cairo_throw_exception(cairo_status_t status)
 {
-	char * error_message;
-
 	if (status == CAIRO_STATUS_SUCCESS) {
 		return;
 	}
 
-	error_message = estrdup(cairo_status_to_string(status));
-	zend_throw_exception(ce_cairo_exception, error_message, status);
-	efree(error_message);
-	return;
+	/* cairo_status_to_string() returns a constant; zend_throw_exception copies it */
+	zend_throw_exception(ce_cairo_exception, cairo_status_to_string(status), status);
 }
 
 /* ----------------------------------------------------------------

@@ -40,14 +40,6 @@ zend_class_entry *ce_cairo_filter;
 
 static zend_object_handlers cairo_pattern_object_handlers;
 
-static cairo_user_data_key_t matrix_key;
-
-void cairo_pattern_destroy_func (void *data)
-{
-	Z_DELREF_P(data);
-	efree(data);
-}
-
 cairo_pattern_object *cairo_pattern_fetch_object(zend_object *object)
 {
 	return (cairo_pattern_object *) ((char*)(object) - XtOffsetOf(cairo_pattern_object, std));
@@ -282,7 +274,6 @@ ZEND_END_ARG_INFO()
 PHP_METHOD(CairoPattern, getMatrix)
 {
 	cairo_pattern_object *pattern_object;
-	zval *matrix = NULL;
 
 	ZEND_PARSE_PARAMETERS_NONE();
 
@@ -291,22 +282,9 @@ PHP_METHOD(CairoPattern, getMatrix)
 		return;
 	}
 
-	matrix = cairo_pattern_get_user_data(pattern_object->pattern, &matrix_key);
-
-	if(!matrix) {
-		zval *matrix_store = emalloc(sizeof(zval));
-		cairo_status_t status;
-
-		object_init_ex(return_value, ce_cairo_matrix);
-		cairo_pattern_get_matrix(pattern_object->pattern, cairo_matrix_object_get_matrix(return_value));
-		ZVAL_COPY(matrix_store, return_value);
-		status = cairo_pattern_set_user_data(pattern_object->pattern, &matrix_key,
-			(void *)matrix_store, cairo_pattern_destroy_func);
-                
-                php_cairo_throw_exception(status);
-	} else {
-		ZVAL_COPY(return_value, matrix);
-	}
+	/* always ask cairo: a cached object would go stale as soon as the caller changes it */
+	object_init_ex(return_value, ce_cairo_matrix);
+	cairo_pattern_get_matrix(pattern_object->pattern, cairo_matrix_object_get_matrix(return_value));
 }
 /* }}} */
 
@@ -332,16 +310,6 @@ PHP_METHOD(CairoPattern, setMatrix)
 	}
 
 	cairo_pattern_set_matrix(pattern_object->pattern, cairo_matrix_object_get_matrix(matrix_zval));
-
-	zval *matrix_store = emalloc(sizeof(zval));
-	cairo_status_t status;
-
-	ZVAL_COPY(matrix_store, matrix_zval);
-
-	status = cairo_pattern_set_user_data(pattern_object->pattern, &matrix_key,
-			(void *)matrix_store, cairo_pattern_destroy_func);
-        
-        php_cairo_throw_exception(status);
 }
 /* }}} */
 

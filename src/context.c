@@ -2363,6 +2363,7 @@ PHP_METHOD(CairoContext, showTextGlyphs)
         if (Z_TYPE_P(pzval) != IS_OBJECT || Z_OBJCE_P(pzval) != ce_cairo_text_cluster) {
                 zend_throw_exception(zend_ce_type_error, "Cairo\\Context::showTextGlyphs(): Argument #2 ($clusters) must be array of type Cairo\\TextCluster.", 0);
                 efree(clusters_array);
+                efree(glyphs_array);
                 return;
         }
         clusters_array[i++] = *(cairo_text_cluster_object_get_text_cluster(pzval));
@@ -2514,7 +2515,7 @@ PHP_METHOD(CairoContext, selectFontFace)
 {
     long slant, weight;
     size_t family_len;
-    char *family, *cairo_family;
+    char *family;
     cairo_context_object *context_object;
     bool slant_is_null = 1, weight_is_null = 1;
 
@@ -2538,9 +2539,7 @@ PHP_METHOD(CairoContext, selectFontFace)
         weight = CAIRO_FONT_WEIGHT_NORMAL;
     }
 
-    cairo_family = estrdup(family);
     cairo_select_font_face(context_object->context, family, slant, weight);
-    efree(cairo_family);
 }
 /* }}} */
 
@@ -2892,7 +2891,7 @@ ZEND_END_ARG_INFO()
    rendered according to the current font_face, font_size (font_matrix), and font_options. */
 PHP_METHOD(CairoContext, showText)
 {
-    char *text, *cairo_text;
+    char *text;
     size_t text_len;
     cairo_context_object *context_object;
 
@@ -2905,9 +2904,7 @@ PHP_METHOD(CairoContext, showText)
         return;
     }
 
-    cairo_text = estrdup(text);
     cairo_show_text(context_object->context, text);
-    efree(cairo_text);
 }
 /* }}} */
 
@@ -2942,7 +2939,7 @@ PHP_METHOD(CairoContext, getFontExtents)
        Gets the extents for a string of text. */
 PHP_METHOD(CairoContext, getTextExtents)
 {
-    char *text, *cairo_text;
+    char *text;
     size_t text_len;
     cairo_context_object *context_object;
     cairo_text_extents_t extents;
@@ -2956,9 +2953,7 @@ PHP_METHOD(CairoContext, getTextExtents)
         return;
     }
 
-    cairo_text = estrdup(text);
-    cairo_text_extents(context_object->context, cairo_text, &extents);
-    efree(cairo_text);
+    cairo_text_extents(context_object->context, text, &extents);
 
     array_init(return_value);
     add_assoc_double(return_value, "x_bearing", extents.x_bearing);

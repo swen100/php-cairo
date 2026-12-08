@@ -18,13 +18,16 @@ $matrix = new Matrix();
 $pattern->setMatrix($matrix);
 $matrix1 = $pattern->getMatrix();
 
-var_dump($matrix === $matrix1);
+/* a fresh object read back from cairo, never the caller's own */
+var_dump($matrix !== $matrix1);
+var_dump($matrix == $matrix1);
 
 $matrix2 = new Matrix(5, 5);
 $pattern->setMatrix($matrix2);
 $matrix1 = $pattern->getMatrix();
 
-var_dump($matrix2 === $matrix1);
+var_dump($matrix2 !== $matrix1);
+var_dump($matrix2 == $matrix1);
 
 try {
     $pattern->setMatrix();
@@ -46,6 +49,8 @@ try {
 
 ?>
 --EXPECT--
+bool(true)
+bool(true)
 bool(true)
 bool(true)
 Cairo\Pattern::setMatrix() expects exactly 1 argument, 0 given
