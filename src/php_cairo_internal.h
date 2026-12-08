@@ -120,7 +120,7 @@ cairo_font_options_t *cairo_font_options_object_get_font_options(zval *zv);
 
 /* Surface */
 typedef struct _stream_closure {
-    php_stream *stream;        /* only valid when owned_stream is set */
+    php_stream *stream;        /* set by php_cairo_stream_closure() only for streams we opened ourselves */
     zval stream_zval;          /* the caller's resource, held so it cannot vanish under us */
     zend_bool owned_stream;
 } stream_closure;

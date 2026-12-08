@@ -316,19 +316,7 @@ PHP_METHOD(CairoImageSurface, createFromJpeg)
 	surface_object->closure = closure;
 	surface_object->surface = cairo_image_surface_create_from_jpeg_stream((cairo_read_func_t) php_cairo_read_func, (void *)closure);
 
-            // Pack stream into struct
-            closure = ecalloc(1, sizeof(stream_closure));
-            closure->stream = stream;
-            closure->owned_stream = owned_stream;
-
-            surface_object->closure = closure;
-            surface_object->surface = cairo_image_surface_create_from_jpeg_stream((cairo_read_func_t) php_cairo_read_func, (void *)closure);
-        } else {
-            zend_throw_exception(ce_cairo_exception, "CairoImageSurface::createFromJpeg() expects parameter 1 to be a string or a stream resource", 0);
-            return;
-        }
-        
-        php_cairo_throw_exception(cairo_surface_status(surface_object->surface));
+	php_cairo_throw_exception(cairo_surface_status(surface_object->surface));
 }
 /* }}} */
 #endif
